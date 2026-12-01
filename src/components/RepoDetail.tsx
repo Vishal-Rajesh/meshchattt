@@ -20,10 +20,11 @@ import { GitHubRepo, GitHubCommit, GitHubIssue } from '../types';
 
 interface RepoDetailProps {
   repo: GitHubRepo;
+  authToken?: string | null;
   onClose?: () => void;
 }
 
-export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, onClose }) => {
+export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, authToken, onClose }) => {
   const [activeTab, setActiveTab] = useState<'commits' | 'issues' | 'info'>('commits');
   const [commits, setCommits] = useState<GitHubCommit[]>([]);
   const [issues, setIssues] = useState<GitHubIssue[]>([]);
@@ -34,6 +35,8 @@ export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, onClose }) => {
 
   const cloneUrl = `git clone ${repo.html_url}.git`;
 
+  const authHeaders = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
+
   useEffect(() => {
     fetchCommits();
     fetchIssues();
@@ -43,13 +46,17 @@ export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, onClose }) => {
     setLoadingCommits(true);
     setError(null);
     try {
-      const res = await fetch(`/api/github/repo/${repo.owner.login}/${repo.name}/commits`);
-      if (res.ok) {
-        const data = await res.json();
-        setCommits(Array.isArray(data) ? data : []);
+      const res = await fetch(`/api/github/repo/${repo.owner.login}/${repo.name}/commits`, {
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load commits (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to load commits', err);
+      const data = await res.json();
+      setCommits(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to load commits');
     } finally {
       setLoadingCommits(false);
     }
@@ -58,13 +65,17 @@ export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, onClose }) => {
   const fetchIssues = async () => {
     setLoadingIssues(true);
     try {
-      const res = await fetch(`/api/github/repo/${repo.owner.login}/${repo.name}/issues`);
-      if (res.ok) {
-        const data = await res.json();
-        setIssues(Array.isArray(data) ? data : []);
+      const res = await fetch(`/api/github/repo/${repo.owner.login}/${repo.name}/issues`, {
+        headers: authHeaders,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load issues (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to load issues', err);
+      const data = await res.json();
+      setIssues(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setError((prev) => prev || err?.message || 'Failed to load issues');
     } finally {
       setLoadingIssues(false);
     }
@@ -130,6 +141,13 @@ export const RepoDetail: React.FC<RepoDetailProps> = ({ repo, onClose }) => {
           <span>{copiedClone ? 'Copied' : 'Copy'}</span>
         </button>
       </div>
+
+      {error && (
+        <div className="mb-4 p-3 bg-red-950/50 border border-red-500/30 rounded-xl text-red-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {/* Navigation tabs */}
       <div className="flex border-b border-slate-800 mb-6 gap-6">

@@ -108,3 +108,51 @@ export interface AuthStatus {
   appUrl: string;
   error?: string;
 }
+
+export interface MeshPeer {
+  id: string;
+  callsign: string;
+  role: string;
+  battery: number;
+  snr: number;
+  hopsAway: number;
+  online: boolean;
+  lastSeen: number;
+}
+
+export interface LiveMeshMessage {
+  id: string;
+  packetId: string;
+  senderId: string;
+  senderCallsign: string;
+  channel: string;
+  targetId: string | null;
+  body: string;
+  hopLimit: number;
+  hopsUsed: number;
+  wantAck: boolean;
+  ackStatus: 'acked' | 'relayed' | 'queued';
+  timestamp: number;
+}
+
+export interface LiveSharedFile {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  senderId: string;
+  senderCallsign: string;
+  mode: 'hybrid' | 'pure-lora';
+  totalChunks: number;
+  receivedChunks: number;
+  timestamp: number;
+  blobUrl?: string;
+  verified?: boolean;
+}
+
+export interface FlutterSourceFile {
+  path: string;
+  content: string;
+  size: number;
+}

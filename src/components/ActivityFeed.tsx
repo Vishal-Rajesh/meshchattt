@@ -14,26 +14,33 @@ import { GitHubEvent, GitHubUser } from '../types';
 
 interface ActivityFeedProps {
   user: GitHubUser;
+  authToken?: string | null;
 }
 
-export const ActivityFeed: React.FC<ActivityFeedProps> = ({ user }) => {
+export const ActivityFeed: React.FC<ActivityFeedProps> = ({ user, authToken }) => {
   const [events, setEvents] = useState<GitHubEvent[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     fetchEvents();
-  }, [user.login]);
+  }, [user.login, authToken]);
 
   const fetchEvents = async () => {
     setLoading(true);
+    setError(null);
     try {
-      const res = await fetch(`/api/github/events?username=${user.login}`);
-      if (res.ok) {
-        const data = await res.json();
-        setEvents(Array.isArray(data) ? data : []);
+      const res = await fetch(`/api/github/events?username=${encodeURIComponent(user.login)}`, {
+        headers: authToken ? { Authorization: `Bearer ${authToken}` } : undefined,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Failed to load activity (${res.status})`);
       }
-    } catch (err) {
-      console.error('Failed to fetch events', err);
+      const data = await res.json();
+      setEvents(Array.isArray(data) ? data : []);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to fetch GitHub activity.');
     } finally {
       setLoading(false);
     }
@@ -97,6 +104,13 @@ export const ActivityFeed: React.FC<ActivityFeedProps> = ({ user }) => {
           {loading ? 'Updating...' : 'Refresh Activity'}
         </button>
       </div>
+
+      {error && (
+        <div className="mb-4 p-3 bg-red-950/50 border border-red-500/30 rounded-xl text-red-200 text-xs flex items-center gap-2">
+          <AlertCircle className="w-4 h-4 text-red-400 shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
 
       {loading ? (
         <div className="space-y-3">

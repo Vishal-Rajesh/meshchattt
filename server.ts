@@ -1,161 +1,284 @@
+import 'dotenv/config';
+import crypto from 'crypto';
 import express from 'express';
+import fs from 'fs';
+import http from 'http';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
+import { WebSocket, WebSocketServer } from 'ws';
 
 const app = express();
 const PORT = 3000;
+const FLUTTER_ROOT = path.resolve(process.cwd(), 'flutter_app');
 
-app.use(express.json());
+app.set('trust proxy', 1);
+app.use(express.json({ limit: '1mb' }));
 
-// Helper to parse cookies
+// --- In-memory OAuth state & one-time handoff codes ---
+const oauthStates = new Map<string, number>(); // state -> expiresAt
+const oneTimeExchanges = new Map<string, { token: string; expiresAt: number }>();
+
+function pruneAuthMaps() {
+  const now = Date.now();
+  for (const [k, exp] of oauthStates.entries()) {
+    if (exp < now) oauthStates.delete(k);
+  }
+  for (const [k, v] of oneTimeExchanges.entries()) {
+    if (v.expiresAt < now) oneTimeExchanges.delete(k);
+  }
+}
+
+// --- Helper: parse cookies ---
 function getCookies(cookieHeader?: string): Record<string, string> {
   const list: Record<string, string> = {};
   if (!cookieHeader) return list;
   cookieHeader.split(';').forEach((cookie) => {
-    const parts = cookie.split('=');
-    const name = parts.shift()?.trim();
-    if (name) {
-      list[name] = decodeURIComponent(parts.join('='));
+    const idx = cookie.indexOf('=');
+    if (idx > 0) {
+      const name = cookie.slice(0, idx).trim();
+      const val = cookie.slice(idx + 1).trim();
+      if (name) {
+        try {
+          list[name] = decodeURIComponent(val);
+        } catch {
+          list[name] = val;
+        }
+      }
     }
   });
   return list;
 }
 
-// Get clean redirect URI
-function getRedirectUri(): string {
-  const baseUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
-  return `${baseUrl}/auth/callback`;
+function getAuthToken(req: express.Request): string | undefined {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice(7).trim();
+    if (bearer) return bearer;
+  }
+  const cookies = getCookies(req.headers.cookie);
+  return cookies.gh_token;
 }
 
-// API Routes
-app.get('/api/health', (req, res) => {
+function isHttpsRequest(req: express.Request): boolean {
+  const proto = (req.headers['x-forwarded-proto'] as string) || '';
+  return req.secure || proto.includes('https') || (process.env.APP_URL || '').startsWith('https://');
+}
+
+function setTokenCookie(req: express.Request, res: express.Response, token: string) {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    `gh_token=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=2592000',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearTokenCookie(req: express.Request, res: express.Response) {
+  const secure = isHttpsRequest(req);
+  const parts = [
+    'gh_token=',
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+    secure ? 'SameSite=None' : 'SameSite=Lax',
+  ];
+  if (secure) {
+    parts.push('Secure', 'Partitioned');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function getAppUrl(req?: express.Request): string {
+  if (process.env.APP_URL) {
+    return process.env.APP_URL.replace(/\/$/, '');
+  }
+  if (req) {
+    const host = (req.headers['x-forwarded-host'] as string) || req.headers.host;
+    const proto = (req.headers['x-forwarded-proto'] as string) || 'http';
+    if (host) return `${proto}://${host}`.replace(/\/$/, '');
+  }
+  return `http://localhost:${PORT}`;
+}
+
+function getRedirectUri(req?: express.Request): string {
+  return `${getAppUrl(req)}/auth/callback`;
+}
+
+// --- Health Route ---
+app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok' });
 });
 
-// Auth Status check
+// --- Auth Status ---
 app.get('/api/auth/status', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const clientIdConfigured = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
-  const appUrl = process.env.APP_URL?.replace(/\/$/, '') || 'http://localhost:3000';
-  const callbackUrl = `${appUrl}/auth/callback`;
+  const appUrl = getAppUrl(req);
+  const callbackUrl = getRedirectUri(req);
 
   if (!token) {
-    return res.json({
-      connected: false,
-      clientIdConfigured,
-      callbackUrl,
-      appUrl,
-    });
+    return res.json({ connected: false, clientIdConfigured, callbackUrl, appUrl });
   }
 
   try {
-    // Validate token with GitHub API
     const userRes = await fetch('https://api.github.com/user', {
       headers: {
         Authorization: `Bearer ${token}`,
-        'User-Agent': 'AI-Studio-GitHub-App',
+        'User-Agent': 'MeshChat-GitHub-Hub',
         Accept: 'application/vnd.github.v3+json',
       },
     });
 
     if (userRes.ok) {
       const user = await userRes.json();
-      return res.json({
-        connected: true,
-        user,
-        clientIdConfigured,
-        callbackUrl,
-        appUrl,
-      });
-    } else {
-      // Invalid or expired token
-      res.setHeader('Set-Cookie', 'gh_token=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0');
-      return res.json({
-        connected: false,
-        clientIdConfigured,
-        callbackUrl,
-        appUrl,
-        error: 'Token expired or invalid',
-      });
+      return res.json({ connected: true, user, clientIdConfigured, callbackUrl, appUrl });
     }
+
+    clearTokenCookie(req, res);
+    return res.json({
+      connected: false,
+      clientIdConfigured,
+      callbackUrl,
+      appUrl,
+      error: 'GitHub session expired or token invalid.',
+    });
   } catch (err: any) {
     return res.json({
       connected: false,
       clientIdConfigured,
       callbackUrl,
       appUrl,
-      error: err?.message || 'Failed to verify token',
+      error: err?.message || 'Failed to verify GitHub token.',
     });
   }
 });
 
-// OAuth Authorization URL endpoint
+// --- OAuth Authorization URL ---
 app.get('/api/auth/github/url', (req, res) => {
   const clientId = process.env.GITHUB_CLIENT_ID;
   if (!clientId) {
-    return res.status(400).json({ error: 'GITHUB_CLIENT_ID is not set in environment variables.' });
+    return res.status(400).json({ error: 'GITHUB_CLIENT_ID is not configured on the server.' });
   }
 
-  const redirectUri = getRedirectUri();
+  pruneAuthMaps();
+  const state = crypto.randomBytes(24).toString('hex');
+  oauthStates.set(state, Date.now() + 10 * 60 * 1000);
+
+  const redirectUri = getRedirectUri(req);
   const scope = 'read:user repo user:email';
 
   const params = new URLSearchParams({
     client_id: clientId,
     redirect_uri: redirectUri,
     scope,
+    state,
   });
 
   const authUrl = `https://github.com/login/oauth/authorize?${params.toString()}`;
   res.json({ url: authUrl, redirectUri });
 });
 
-// Allow manual token submission (for Personal Access Token fallback)
-app.post('/api/auth/token', async (req, res) => {
-  const { token } = req.body;
-  if (!token || typeof token !== 'string') {
-    return res.status(400).json({ error: 'Token is required' });
+// --- One-time popup-to-iframe exchange (fallback when 3P cookies are blocked) ---
+app.post('/api/auth/exchange', async (req, res) => {
+  pruneAuthMaps();
+  const { exchangeCode } = req.body || {};
+  if (!exchangeCode || typeof exchangeCode !== 'string') {
+    return res.status(400).json({ error: 'Missing exchange code.' });
+  }
+
+  const entry = oneTimeExchanges.get(exchangeCode);
+  oneTimeExchanges.delete(exchangeCode);
+  if (!entry || entry.expiresAt < Date.now()) {
+    return res.status(401).json({ error: 'Exchange code expired or invalid.' });
   }
 
   try {
     const userRes = await fetch('https://api.github.com/user', {
       headers: {
-        Authorization: `Bearer ${token}`,
-        'User-Agent': 'AI-Studio-GitHub-App',
+        Authorization: `Bearer ${entry.token}`,
+        'User-Agent': 'MeshChat-GitHub-Hub',
+        Accept: 'application/vnd.github.v3+json',
+      },
+    });
+    if (!userRes.ok) {
+      return res.status(401).json({ error: 'GitHub rejected the exchanged token.' });
+    }
+    const user = await userRes.json();
+    setTokenCookie(req, res, entry.token);
+    return res.json({ success: true, token: entry.token, user });
+  } catch (err: any) {
+    return res.status(500).json({ error: err?.message || 'Failed to complete OAuth exchange.' });
+  }
+});
+
+// --- Personal Access Token Fallback ---
+app.post('/api/auth/token', async (req, res) => {
+  const { token } = req.body || {};
+  if (!token || typeof token !== 'string') {
+    return res.status(400).json({ error: 'Token is required.' });
+  }
+
+  try {
+    const userRes = await fetch('https://api.github.com/user', {
+      headers: {
+        Authorization: `Bearer ${token.trim()}`,
+        'User-Agent': 'MeshChat-GitHub-Hub',
         Accept: 'application/vnd.github.v3+json',
       },
     });
 
     if (!userRes.ok) {
-      return res.status(401).json({ error: 'Invalid GitHub token' });
+      return res.status(401).json({ error: 'Invalid GitHub Personal Access Token.' });
     }
 
     const user = await userRes.json();
-
-    res.setHeader('Set-Cookie', `gh_token=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=2592000`);
-    res.json({ success: true, user });
+    setTokenCookie(req, res, token.trim());
+    res.json({ success: true, token: token.trim(), user });
   } catch (err: any) {
-    res.status(500).json({ error: err?.message || 'Failed to validate token' });
+    res.status(500).json({ error: err?.message || 'Failed to validate token.' });
   }
 });
 
-// OAuth Callback handler (handles both /auth/callback and /auth/github/callback)
+// --- OAuth Callback ---
 const callbackHandler = async (req: express.Request, res: express.Response) => {
   const code = req.query.code as string;
+  const state = req.query.state as string;
   const error = req.query.error as string;
 
   if (error || !code) {
-    return res.send(`
+    return res.status(400).send(`
       <!DOCTYPE html>
       <html>
         <head><title>Authentication Failed</title></head>
-        <body style="font-family: sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #0f172a; color: #f8fafc;">
-          <div style="text-align: center; padding: 2rem; background: #1e293b; border-radius: 12px; max-width: 400px;">
-            <h2 style="color: #ef4444; margin-bottom: 1rem;">Authentication Failed</h2>
-            <p>${error || 'No authorization code received'}</p>
-            <script>
-              setTimeout(() => window.close(), 3000);
-            </script>
+        <body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #090d16; color: #f8fafc;">
+          <div style="text-align: center; padding: 2rem; background: #111827; border: 1px solid #334155; border-radius: 12px; max-width: 400px;">
+            <h2 style="color: #f87171; margin-bottom: 0.75rem;">Authentication Failed</h2>
+            <p style="color: #94a3b8; font-size: 0.9rem;">${String(error || 'No authorization code received').replace(/[<>&"]/g, '')}</p>
+            <script>setTimeout(() => window.close(), 2500);</script>
+          </div>
+        </body>
+      </html>
+    `);
+  }
+
+  pruneAuthMaps();
+  const stateExpiry = state ? oauthStates.get(state) : undefined;
+  if (state) oauthStates.delete(state);
+  if (!state || !stateExpiry || stateExpiry < Date.now()) {
+    return res.status(400).send(`
+      <!DOCTYPE html>
+      <html>
+        <head><title>Invalid OAuth State</title></head>
+        <body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #090d16; color: #f8fafc;">
+          <div style="text-align: center; padding: 2rem; background: #111827; border: 1px solid #334155; border-radius: 12px; max-width: 400px;">
+            <h2 style="color: #f87171; margin-bottom: 0.75rem;">Session Verification Failed</h2>
+            <p style="color: #94a3b8; font-size: 0.9rem;">OAuth state expired or mismatched. Please close this window and retry.</p>
           </div>
         </body>
       </html>
@@ -164,7 +287,7 @@ const callbackHandler = async (req: express.Request, res: express.Response) => {
 
   const clientId = process.env.GITHUB_CLIENT_ID;
   const clientSecret = process.env.GITHUB_CLIENT_SECRET;
-  const redirectUri = getRedirectUri();
+  const redirectUri = getRedirectUri(req);
 
   try {
     const tokenRes = await fetch('https://github.com/login/oauth/access_token', {
@@ -182,30 +305,29 @@ const callbackHandler = async (req: express.Request, res: express.Response) => {
     });
 
     const tokenData = await tokenRes.json();
-
     if (tokenData.error || !tokenData.access_token) {
-      throw new Error(tokenData.error_description || tokenData.error || 'Failed to exchange code for access token');
+      throw new Error(tokenData.error_description || tokenData.error || 'Failed to exchange code for token');
     }
 
-    const token = tokenData.access_token;
+    const token = tokenData.access_token as string;
+    setTokenCookie(req, res, token);
 
-    res.setHeader('Set-Cookie', `gh_token=${encodeURIComponent(token)}; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=2592000`);
+    const exchangeCode = crypto.randomBytes(24).toString('hex');
+    oneTimeExchanges.set(exchangeCode, { token, expiresAt: Date.now() + 60 * 1000 });
 
     res.send(`
       <!DOCTYPE html>
       <html>
-        <head><title>Authentication Successful</title></head>
-        <body style="font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #0d1117; color: #c9d1d9;">
-          <div style="text-align: center; padding: 2rem; background: #161b22; border: 1px solid #30363d; border-radius: 12px; max-width: 420px; box-shadow: 0 10px 25px rgba(0,0,0,0.5);">
-            <div style="width: 48px; height: 48px; background: #238636; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 1rem;">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" style="color: white;"><polyline points="20 6 9 17 4 12"></polyline></svg>
-            </div>
-            <h2 style="color: #f0f6fc; margin-bottom: 0.5rem; font-size: 1.25rem;">Connected to GitHub!</h2>
-            <p style="color: #8b949e; font-size: 0.9rem; margin-bottom: 1rem;">Closing window and returning to application...</p>
+        <head><title>Connected to GitHub</title></head>
+        <body style="font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #090d16; color: #e2e8f0;">
+          <div style="text-align: center; padding: 2rem; background: #111827; border: 1px solid #1e293b; border-radius: 16px; max-width: 400px;">
+            <h2 style="color: #10b981; margin-bottom: 0.5rem; font-size: 1.25rem;">Connected to GitHub</h2>
+            <p style="color: #94a3b8; font-size: 0.9rem;">Returning to MeshChat...</p>
             <script>
+              const payload = { type: 'OAUTH_AUTH_SUCCESS', exchangeCode: ${JSON.stringify(exchangeCode)} };
               if (window.opener) {
-                window.opener.postMessage({ type: 'OAUTH_AUTH_SUCCESS' }, '*');
-                setTimeout(() => window.close(), 1000);
+                window.opener.postMessage(payload, '*');
+                setTimeout(() => window.close(), 700);
               } else {
                 window.location.href = '/';
               }
@@ -215,14 +337,15 @@ const callbackHandler = async (req: express.Request, res: express.Response) => {
       </html>
     `);
   } catch (err: any) {
-    res.send(`
+    const safeMsg = String(err?.message || 'Error completing OAuth flow').replace(/[<>&"]/g, '');
+    res.status(500).send(`
       <!DOCTYPE html>
       <html>
-        <head><title>Authentication Error</title></head>
-        <body style="font-family: system-ui, -apple-system, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #0d1117; color: #c9d1d9;">
-          <div style="text-align: center; padding: 2rem; background: #161b22; border: 1px solid #da3633; border-radius: 12px; max-width: 420px;">
-            <h2 style="color: #f85149; margin-bottom: 0.5rem;">OAuth Error</h2>
-            <p style="color: #8b949e; font-size: 0.9rem;">${err?.message || 'Error completing OAuth flow'}</p>
+        <head><title>OAuth Error</title></head>
+        <body style="font-family: system-ui, sans-serif; display: flex; align-items: center; justify-content: center; height: 100vh; background: #090d16; color: #e2e8f0;">
+          <div style="text-align: center; padding: 2rem; background: #111827; border: 1px solid #7f1d1d; border-radius: 16px; max-width: 420px;">
+            <h2 style="color: #f87171; margin-bottom: 0.5rem;">OAuth Error</h2>
+            <p style="color: #94a3b8; font-size: 0.9rem;">${safeMsg}</p>
           </div>
         </body>
       </html>
@@ -232,13 +355,21 @@ const callbackHandler = async (req: express.Request, res: express.Response) => {
 
 app.get(['/auth/callback', '/auth/callback/', '/auth/github/callback', '/auth/github/callback/'], callbackHandler);
 
-// Logout route
+// --- Logout ---
 app.post('/api/auth/logout', (req, res) => {
-  res.setHeader('Set-Cookie', 'gh_token=; Path=/; HttpOnly; Secure; SameSite=None; Max-Age=0');
+  clearTokenCookie(req, res);
   res.json({ success: true });
 });
 
-// Proxy GitHub API helper (supports both authenticated token and unauthenticated public requests)
+// --- GitHub API Proxy Helper ---
+class GitHubApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
 async function proxyGitHubApi(endpoint: string, token?: string, queryParams: Record<string, string> = {}) {
   const url = new URL(`https://api.github.com${endpoint}`);
   Object.entries(queryParams).forEach(([k, v]) => {
@@ -246,180 +377,495 @@ async function proxyGitHubApi(endpoint: string, token?: string, queryParams: Rec
   });
 
   const headers: Record<string, string> = {
-    'User-Agent': 'AI-Studio-MeshChat-App',
+    'User-Agent': 'MeshChat-GitHub-Hub',
     Accept: 'application/vnd.github.v3+json',
   };
-
   if (token) {
     headers.Authorization = `Bearer ${token}`;
   }
 
   const response = await fetch(url.toString(), { headers });
-
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`GitHub API error (${response.status}): ${errorText}`);
+    const remaining = response.headers.get('x-ratelimit-remaining');
+    const reset = response.headers.get('x-ratelimit-reset');
+    if (response.status === 403 && remaining === '0') {
+      const resetTime = reset ? new Date(Number(reset) * 1000).toLocaleTimeString() : 'shortly';
+      throw new GitHubApiError(
+        429,
+        `GitHub unauthenticated rate limit reached (resets around ${resetTime}). Connect your GitHub account for 5,000 req/hr.`
+      );
+    }
+    const text = await response.text();
+    let msg = `GitHub API error (${response.status})`;
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed.message) msg = parsed.message;
+    } catch {
+      // keep fallback
+    }
+    throw new GitHubApiError(response.status, msg);
   }
-
   return response.json();
 }
 
-// GitHub API Proxy Routes
-app.get('/api/github/user', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
-  if (!token) return res.status(401).json({ error: 'Not authenticated with GitHub' });
+function handleGitHubError(res: express.Response, err: any) {
+  const status = err instanceof GitHubApiError ? err.status : 500;
+  res.status(status).json({ error: err?.message || 'GitHub API request failed.' });
+}
 
+// --- GitHub API Routes ---
+app.get('/api/github/user', async (req, res) => {
+  const token = getAuthToken(req);
+  if (!token) return res.status(401).json({ error: 'Not authenticated with GitHub.' });
   try {
-    const data = await proxyGitHubApi('/user', token);
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi('/user', token));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repos', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
-  if (!token) return res.status(401).json({ error: 'Not authenticated with GitHub' });
-
+  const token = getAuthToken(req);
+  if (!token) return res.status(401).json({ error: 'Not authenticated with GitHub.' });
   const sort = (req.query.sort as string) || 'updated';
   const per_page = (req.query.per_page as string) || '30';
   const type = (req.query.type as string) || 'all';
-
   try {
-    const data = await proxyGitHubApi('/user/repos', token, { sort, per_page, type });
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi('/user/repos', token, { sort, per_page, type }));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/search/repos', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
-  const q = (req.query.q as string) || 'mesh chat';
+  const token = getAuthToken(req);
+  const q = (req.query.q as string) || 'meshchat';
   const sort = (req.query.sort as string) || 'stars';
   const per_page = (req.query.per_page as string) || '15';
-
   try {
-    const data = await proxyGitHubApi('/search/repositories', token, { q, sort, per_page });
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi('/search/repositories', token, { q, sort, per_page }));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/events', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const username = req.query.username as string;
-  if (!username) return res.status(400).json({ error: 'Username required' });
-
+  if (!username) return res.status(400).json({ error: 'Username required.' });
   try {
-    const data = await proxyGitHubApi(`/users/${username}/events`, token, { per_page: '20' });
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi(`/users/${encodeURIComponent(username)}/events`, token, { per_page: '20' }));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
-
   try {
-    const repoData = await proxyGitHubApi(`/repos/${owner}/${repo}`, token);
-    res.json(repoData);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`, token));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo/contents/:path(*)?', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
   const itemPath = req.params.path || '';
-
   try {
-    const data = await proxyGitHubApi(`/repos/${owner}/${repo}/contents/${itemPath}`, token);
-    res.json(data);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${itemPath}`, token));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo/commits', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
-
   try {
-    const commits = await proxyGitHubApi(`/repos/${owner}/${repo}/commits`, token, { per_page: '15' });
-    res.json(commits);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(
+      await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits`, token, {
+        per_page: '15',
+      })
+    );
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo/issues', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
-
   try {
-    const issues = await proxyGitHubApi(`/repos/${owner}/${repo}/issues`, token, { state: 'all', per_page: '15' });
-    res.json(issues);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(
+      await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues`, token, {
+        state: 'all',
+        per_page: '15',
+      })
+    );
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo/releases', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
-
   try {
-    const releases = await proxyGitHubApi(`/repos/${owner}/${repo}/releases`, token, { per_page: '10' });
-    res.json(releases);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(
+      await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases`, token, {
+        per_page: '10',
+      })
+    );
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
 app.get('/api/github/repo/:owner/:repo/readme', async (req, res) => {
-  const cookies = getCookies(req.headers.cookie);
-  const token = cookies.gh_token;
+  const token = getAuthToken(req);
   const { owner, repo } = req.params;
-
   try {
-    const readme = await proxyGitHubApi(`/repos/${owner}/${repo}/readme`, token);
-    res.json(readme);
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(await proxyGitHubApi(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/readme`, token));
+  } catch (err) {
+    handleGitHubError(res, err);
   }
 });
 
-// Vite server setup for dev / static serving for prod
+// --- Flutter Project Source Code Reader ---
+interface FlutterSourceFile {
+  path: string;
+  content: string;
+  size: number;
+}
+
+function collectFlutterFiles(dir: string, out: FlutterSourceFile[] = []): FlutterSourceFile[] {
+  if (!fs.existsSync(dir)) return out;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.resolve(dir, entry.name);
+    if (!full.startsWith(FLUTTER_ROOT + path.sep)) continue;
+    if (entry.isDirectory()) {
+      collectFlutterFiles(full, out);
+    } else if (entry.isFile()) {
+      const rel = path.relative(FLUTTER_ROOT, full).replace(/\\/g, '/');
+      const content = fs.readFileSync(full, 'utf8');
+      out.push({ path: rel, content, size: Buffer.byteLength(content, 'utf8') });
+    }
+  }
+  return out.sort((a, b) => a.path.localeCompare(b.path));
+}
+
+app.get('/api/flutter/files', (_req, res) => {
+  try {
+    const files = collectFlutterFiles(FLUTTER_ROOT);
+    res.json({ root: 'flutter_app', files });
+  } catch (err: any) {
+    res.status(500).json({ error: err?.message || 'Unable to read Flutter project files.' });
+  }
+});
+
+// ============================================================================
+// REAL-TIME MESH RELAY (WebSockets on /ws — Server-Authoritative State)
+// ============================================================================
+interface MeshPeerState {
+  id: string;
+  callsign: string;
+  role: string;
+  battery: number;
+  snr: number;
+  hopsAway: number;
+  online: boolean;
+  lastSeen: number;
+}
+
+interface MeshMessageRecord {
+  id: string;
+  packetId: string;
+  senderId: string;
+  senderCallsign: string;
+  channel: string;
+  targetId: string | null;
+  body: string;
+  hopLimit: number;
+  hopsUsed: number;
+  wantAck: boolean;
+  ackStatus: 'acked' | 'relayed' | 'queued';
+  timestamp: number;
+}
+
+interface StoredFileTransfer {
+  id: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  sha256: string;
+  senderId: string;
+  senderCallsign: string;
+  mode: 'hybrid' | 'pure-lora';
+  totalChunks: number;
+  chunks: string[]; // base64 slices
+  timestamp: number;
+}
+
+const seedPeers: MeshPeerState[] = [
+  {
+    id: 'RELAY-BRAVO',
+    callsign: 'Bravo Relay',
+    role: 'relay',
+    battery: 88,
+    snr: 9.4,
+    hopsAway: 1,
+    online: true,
+    lastSeen: Date.now(),
+  },
+  {
+    id: 'ROUTER-CHARLIE',
+    callsign: 'Charlie Repeater',
+    role: 'router',
+    battery: 99,
+    snr: 11.2,
+    hopsAway: 1,
+    online: true,
+    lastSeen: Date.now(),
+  },
+];
+
+const connectedSockets = new Map<WebSocket, string>(); // ws -> peerId
+const peersMap = new Map<string, MeshPeerState>(seedPeers.map((p) => [p.id, p]));
+const messageHistory: MeshMessageRecord[] = [
+  {
+    id: 'msg-seed-1',
+    packetId: 'PKT-1042',
+    senderId: 'RELAY-BRAVO',
+    senderCallsign: 'Bravo Relay',
+    channel: '#LongFast',
+    targetId: null,
+    body: 'Relay beacon active on 915 MHz. Ready for multi-hop packets and hybrid file transfers.',
+    hopLimit: 3,
+    hopsUsed: 1,
+    wantAck: true,
+    ackStatus: 'acked',
+    timestamp: Date.now() - 120_000,
+  },
+];
+const storeAndForwardQueue = new Map<string, MeshMessageRecord[]>(); // targetId -> queued msgs
+const activeFiles = new Map<string, StoredFileTransfer>();
+
+function broadcastAll(payload: unknown) {
+  const encoded = JSON.stringify(payload);
+  for (const client of connectedSockets.keys()) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(encoded);
+    }
+  }
+}
+
+function getAllPeers(): MeshPeerState[] {
+  return Array.from(peersMap.values()).sort((a, b) => b.lastSeen - a.lastSeen);
+}
+
+function attachWebSocketRelay(server: http.Server) {
+  const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+
+  wss.on('connection', (ws) => {
+    let assignedPeerId = `NODE-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    connectedSockets.set(ws, assignedPeerId);
+
+    // Initial sync with existing peers, messages, and completed file manifests
+    ws.send(
+      JSON.stringify({
+        type: 'state:sync',
+        selfId: assignedPeerId,
+        peers: getAllPeers(),
+        messages: messageHistory,
+        files: Array.from(activeFiles.values()).map((f) => ({
+          id: f.id,
+          fileName: f.fileName,
+          mimeType: f.mimeType,
+          sizeBytes: f.sizeBytes,
+          sha256: f.sha256,
+          senderId: f.senderId,
+          senderCallsign: f.senderCallsign,
+          mode: f.mode,
+          totalChunks: f.totalChunks,
+          receivedChunks: f.chunks.filter(Boolean).length,
+          timestamp: f.timestamp,
+        })),
+      })
+    );
+
+    ws.on('message', (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (!msg || typeof msg.type !== 'string') return;
+
+        if (msg.type === 'peer:join' || msg.type === 'peer:update') {
+          const requestedId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim().slice(0, 32) : assignedPeerId;
+          if (msg.type === 'peer:join' && requestedId !== assignedPeerId) {
+            peersMap.delete(assignedPeerId);
+            assignedPeerId = requestedId;
+            connectedSockets.set(ws, assignedPeerId);
+          }
+          const existing = peersMap.get(assignedPeerId);
+          const peer: MeshPeerState = {
+            id: assignedPeerId,
+            callsign: String(msg.callsign || existing?.callsign || assignedPeerId).slice(0, 28),
+            role: String(msg.role || existing?.role || 'mobile').slice(0, 16),
+            battery: typeof msg.battery === 'number' ? Math.max(1, Math.min(100, msg.battery)) : existing?.battery ?? 96,
+            snr: typeof msg.snr === 'number' ? msg.snr : existing?.snr ?? 10.2,
+            hopsAway: existing?.hopsAway ?? 0,
+            online: typeof msg.online === 'boolean' ? msg.online : true,
+            lastSeen: Date.now(),
+          };
+          peersMap.set(assignedPeerId, peer);
+          broadcastAll({ type: 'peers:updated', peers: getAllPeers() });
+
+          // Flush Store-and-Forward queue if peer is now online
+          if (peer.online) {
+            const queued = storeAndForwardQueue.get(assignedPeerId);
+            if (queued && queued.length > 0) {
+              storeAndForwardQueue.delete(assignedPeerId);
+              for (const qMsg of queued) {
+                qMsg.ackStatus = 'acked';
+                qMsg.hopsUsed = Math.min(qMsg.hopLimit, 2);
+                broadcastAll({ type: 'message:received', message: qMsg });
+              }
+            }
+          }
+          return;
+        }
+
+        if (msg.type === 'message:send') {
+          const body = String(msg.body || '').trim().slice(0, 400);
+          if (!body) return;
+          const senderPeer = peersMap.get(assignedPeerId);
+          const targetId = typeof msg.targetId === 'string' && msg.targetId.trim() ? msg.targetId.trim() : null;
+          const targetPeer = targetId ? peersMap.get(targetId) : undefined;
+          const hopLimit = Math.max(1, Math.min(7, Number(msg.hopLimit) || 3));
+          const wantAck = Boolean(msg.wantAck ?? true);
+
+          let ackStatus: MeshMessageRecord['ackStatus'] = wantAck ? 'acked' : 'relayed';
+          if (targetId && (!targetPeer || !targetPeer.online)) {
+            ackStatus = 'queued';
+          }
+
+          const record: MeshMessageRecord = {
+            id: `msg-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            packetId: String(msg.packetId || `PKT-${Math.floor(1000 + Math.random() * 9000)}`).slice(0, 16),
+            senderId: assignedPeerId,
+            senderCallsign: String(msg.senderCallsign || senderPeer?.callsign || assignedPeerId).slice(0, 28),
+            channel: targetId ? 'DM' : String(msg.channel || '#LongFast').slice(0, 24),
+            targetId,
+            body,
+            hopLimit,
+            hopsUsed: ackStatus === 'queued' ? 1 : Math.min(hopLimit, targetId ? 2 : 1),
+            wantAck,
+            ackStatus,
+            timestamp: Date.now(),
+          };
+
+          messageHistory.push(record);
+          if (messageHistory.length > 200) messageHistory.shift();
+
+          if (ackStatus === 'queued' && targetId) {
+            const list = storeAndForwardQueue.get(targetId) || [];
+            list.push(record);
+            storeAndForwardQueue.set(targetId, list);
+          }
+
+          broadcastAll({ type: 'message:received', message: record });
+          return;
+        }
+
+        if (msg.type === 'file:manifest') {
+          const sizeBytes = Number(msg.sizeBytes) || 0;
+          if (sizeBytes <= 0 || sizeBytes > 10 * 1024 * 1024) return; // 10 MB safety limit
+          const totalChunks = Math.max(1, Math.min(2000, Number(msg.totalChunks) || 1));
+          const id = String(msg.id || `FILE-${Date.now()}`).slice(0, 48);
+          const transfer: StoredFileTransfer = {
+            id,
+            fileName: String(msg.fileName || 'shared.bin').replace(/[/\\]/g, '_').slice(0, 120),
+            mimeType: String(msg.mimeType || 'application/octet-stream').slice(0, 80),
+            sizeBytes,
+            sha256: String(msg.sha256 || '').slice(0, 64),
+            senderId: assignedPeerId,
+            senderCallsign: String(msg.senderCallsign || peersMap.get(assignedPeerId)?.callsign || assignedPeerId).slice(0, 28),
+            mode: msg.mode === 'pure-lora' ? 'pure-lora' : 'hybrid',
+            totalChunks,
+            chunks: new Array(totalChunks).fill(''),
+            timestamp: Date.now(),
+          };
+          activeFiles.set(id, transfer);
+          if (activeFiles.size > 15) {
+            const oldestKey = activeFiles.keys().next().value;
+            if (oldestKey) activeFiles.delete(oldestKey);
+          }
+          broadcastAll({ ...msg, id, senderId: assignedPeerId, senderCallsign: transfer.senderCallsign });
+          return;
+        }
+
+        if (msg.type === 'file:chunk') {
+          const id = String(msg.id || '');
+          const index = Number(msg.index);
+          const transfer = activeFiles.get(id);
+          if (!transfer || Number.isNaN(index) || index < 0 || index >= transfer.totalChunks) return;
+          if (typeof msg.data !== 'string') return;
+          transfer.chunks[index] = msg.data;
+          broadcastAll({ type: 'file:chunk', id, index, data: msg.data });
+        }
+      } catch (err) {
+        console.error('WebSocket message handling error:', err);
+      }
+    });
+
+    ws.on('close', () => {
+      connectedSockets.delete(ws);
+      const peer = peersMap.get(assignedPeerId);
+      if (peer && !assignedPeerId.startsWith('RELAY-') && !assignedPeerId.startsWith('ROUTER-')) {
+        peer.online = false;
+        peer.lastSeen = Date.now();
+        broadcastAll({ type: 'peers:updated', peers: getAllPeers() });
+      }
+    });
+  });
+}
+
+// Download endpoint for reassembled files relayed through the mesh
+app.get('/api/mesh/files/:id', (req, res) => {
+  const transfer = activeFiles.get(req.params.id);
+  if (!transfer) {
+    return res.status(404).json({ error: 'File transfer not found or expired.' });
+  }
+  const buffers = transfer.chunks.filter(Boolean).map((b64) => Buffer.from(b64, 'base64'));
+  const full = Buffer.concat(buffers);
+  res.setHeader('Content-Type', transfer.mimeType);
+  res.setHeader('Content-Disposition', `attachment; filename="${transfer.fileName}"`);
+  res.send(full);
+});
+
+// --- Start Server ---
 async function startServer() {
+  const server = http.createServer(app);
+  attachWebSocketRelay(server);
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(process.cwd(), 'dist');
     app.use(express.static(distPath));
-    app.get('*', (req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  server.listen(PORT, '0.0.0.0', () => {
     console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }

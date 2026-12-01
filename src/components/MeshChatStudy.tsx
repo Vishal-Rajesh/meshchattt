@@ -56,13 +56,26 @@ interface SimulatedPacket {
   timestamp: number;
 }
 
-export const MeshChatStudy: React.FC = () => {
+interface MeshChatStudyProps {
+  authToken?: string | null;
+}
+
+const MESH_ADJACENCY: Record<string, string[]> = {
+  'Node-A': ['Node-B', 'Node-C'],
+  'Node-B': ['Node-A', 'Node-D'],
+  'Node-C': ['Node-A', 'Node-D', 'Node-E'],
+  'Node-D': ['Node-B', 'Node-C', 'Node-E'],
+  'Node-E': ['Node-C', 'Node-D'],
+};
+
+export const MeshChatStudy: React.FC<MeshChatStudyProps> = ({ authToken }) => {
   const [activeSection, setActiveSection] = useState<'architecture' | 'simulator' | 'file-sharing' | 'codebase' | 'live-repo' | 'comparison'>('architecture');
   const [repoData, setRepoData] = useState<GitHubRepo | null>(null);
   const [commits, setCommits] = useState<GitHubCommit[]>([]);
   const [issues, setIssues] = useState<GitHubIssue[]>([]);
   const [readme, setReadme] = useState<string | null>(null);
   const [loadingRepo, setLoadingRepo] = useState(false);
+  const [repoError, setRepoError] = useState<string | null>(null);
 
   // Hybrid File Sharing Simulator State
   const [selectedFileType, setSelectedFileType] = useState<'gpx' | 'csv' | 'pdf' | 'img'>('pdf');
@@ -76,6 +89,8 @@ export const MeshChatStudy: React.FC = () => {
     '[COST] Infrastructure, Server & Data Cost: $0.00 (100% Off-Grid Peer-to-Peer).',
   ]);
   const [receivedChunks, setReceivedChunks] = useState<number[]>([]);
+  const transferTimerRef = React.useRef<number | null>(null);
+  const simTimersRef = React.useRef<number[]>([]);
 
   // Mesh simulator state
   const [simMessage, setSimMessage] = useState('Hello Mesh! Radio check from Node-A');
@@ -96,27 +111,54 @@ export const MeshChatStudy: React.FC = () => {
     { id: 'Node-D', name: 'Delta Node', role: 'relay', battery: 67, snr: 4.8, hopsAway: 2, online: true, x: 68, y: 35 },
     { id: 'Node-E', name: 'Echo Base', role: 'receiver', battery: 88, snr: 9.1, hopsAway: 2, online: true, x: 88, y: 55 },
   ]);
+  const nodesRef = React.useRef(nodes);
+
+  useEffect(() => {
+    nodesRef.current = nodes;
+  }, [nodes]);
+
+  useEffect(() => {
+    return () => {
+      if (transferTimerRef.current) clearInterval(transferTimerRef.current);
+      simTimersRef.current.forEach((t) => clearTimeout(t));
+    };
+  }, []);
 
   useEffect(() => {
     fetchMeshChatRepo();
-  }, []);
+  }, [authToken]);
 
   const fetchMeshChatRepo = async () => {
     setLoadingRepo(true);
+    setRepoError(null);
+    const headers = authToken ? { Authorization: `Bearer ${authToken}` } : undefined;
     try {
-      // Fetch public repo data for andrewdavidmackenzie/meshchat
       const [repoRes, commitsRes, issuesRes, readmeRes] = await Promise.allSettled([
-        fetch('/api/github/repo/andrewdavidmackenzie/meshchat'),
-        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/commits'),
-        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/issues'),
-        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/readme'),
+        fetch('/api/github/repo/andrewdavidmackenzie/meshchat', { headers }),
+        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/commits', { headers }),
+        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/issues', { headers }),
+        fetch('/api/github/repo/andrewdavidmackenzie/meshchat/readme', { headers }),
       ]);
+
+      const checkError = async (res: PromiseSettledResult<Response>) => {
+        if (res.status === 'fulfilled' && !res.value.ok) {
+          const err = await res.value.json().catch(() => ({}));
+          return err.error || `GitHub API returned ${res.value.status}`;
+        }
+        return null;
+      };
 
       if (repoRes.status === 'fulfilled' && repoRes.value.ok) {
         setRepoData(await repoRes.value.json());
+      } else {
+        const msg = await checkError(repoRes);
+        if (msg) setRepoError(msg);
       }
       if (commitsRes.status === 'fulfilled' && commitsRes.value.ok) {
         setCommits(await commitsRes.value.json());
+      } else {
+        const msg = await checkError(commitsRes);
+        if (msg) setRepoError((prev) => prev || msg);
       }
       if (issuesRes.status === 'fulfilled' && issuesRes.value.ok) {
         setIssues(await issuesRes.value.json());
@@ -131,26 +173,32 @@ export const MeshChatStudy: React.FC = () => {
           }
         }
       }
-    } catch (err) {
-      console.error('Failed to fetch MeshChat repository details:', err);
+    } catch (err: any) {
+      setRepoError(err?.message || 'Failed to fetch MeshChat repository details.');
     } finally {
       setLoadingRepo(false);
     }
   };
 
   const toggleNodeStatus = (nodeId: string) => {
-    setNodes((prev) =>
-      prev.map((n) => (n.id === nodeId ? { ...n, online: !n.online } : n))
-    );
-    setSimLogs((prev) => [
-      `[TOPOLOGY] Node ${nodeId} status changed to ${
-        nodes.find((n) => n.id === nodeId)?.online ? 'OFFLINE' : 'ONLINE'
-      }`,
-      ...prev.slice(0, 15),
-    ]);
+    setNodes((prev) => {
+      const next = prev.map((n) => (n.id === nodeId ? { ...n, online: !n.online } : n));
+      const updated = next.find((n) => n.id === nodeId);
+      setSimLogs((logs) => [
+        `[TOPOLOGY] Node ${nodeId} status changed to ${updated?.online ? 'ONLINE' : 'OFFLINE'}`,
+        ...logs.slice(0, 15),
+      ]);
+      return next;
+    });
   };
 
   const runPacketSimulation = () => {
+    simTimersRef.current.forEach((t) => clearTimeout(t));
+    simTimersRef.current = [];
+
+    const currentNodes = nodesRef.current;
+    const senderOnline = currentNodes.find((n) => n.id === 'Node-A')?.online;
+
     const newPacket: SimulatedPacket = {
       id: `PKT-${Math.floor(1000 + Math.random() * 9000)}`,
       sender: 'Node-A',
@@ -163,6 +211,16 @@ export const MeshChatStudy: React.FC = () => {
       timestamp: Date.now(),
     };
 
+    if (!senderOnline) {
+      setPackets((prev) => [{ ...newPacket, status: 'dropped' }, ...prev.slice(0, 8)]);
+      setActivePacket({ ...newPacket, status: 'dropped' });
+      setSimLogs((prev) => [
+        `[FAIL] ${newPacket.id} aborted: Source Node-A is currently OFFLINE.`,
+        ...prev.slice(0, 15),
+      ]);
+      return;
+    }
+
     setPackets((prev) => [newPacket, ...prev.slice(0, 8)]);
     setActivePacket(newPacket);
 
@@ -171,15 +229,13 @@ export const MeshChatStudy: React.FC = () => {
       ...prev.slice(0, 15),
     ]);
 
-    // Simulate hop routing step-by-step
-    setTimeout(() => {
-      const bOnline = nodes.find((n) => n.id === 'Node-B')?.online;
-      const cOnline = nodes.find((n) => n.id === 'Node-C')?.online;
-      const relays: string[] = [];
-      if (bOnline) relays.push('Node-B');
-      if (cOnline) relays.push('Node-C');
+    // BFS over actual online nodes respecting hopLimit (TTL)
+    const isOnline = (id: string) => Boolean(nodesRef.current.find((n) => n.id === id)?.online);
 
-      if (relays.length === 0) {
+    const t1 = window.setTimeout(() => {
+      const hop1Relays = MESH_ADJACENCY['Node-A'].filter(isOnline);
+
+      if (hop1Relays.length === 0) {
         setSimLogs((prev) => [
           `[FAIL] ${newPacket.id} dropped: No online relay nodes in transmission radius of Node-A!`,
           ...prev.slice(0, 15),
@@ -189,7 +245,7 @@ export const MeshChatStudy: React.FC = () => {
       }
 
       setSimLogs((prev) => [
-        `[RELAY] Hop 1: Packet received & repeated by [${relays.join(', ')}] (SNR: +9.4dB, Deduplication ID validated)`,
+        `[RELAY] Hop 1: Packet received & repeated by [${hop1Relays.join(', ')}] (SNR: +9.4dB, Deduplication ID validated)`,
         ...prev.slice(0, 15),
       ]);
       setActivePacket((p) =>
@@ -197,41 +253,68 @@ export const MeshChatStudy: React.FC = () => {
           ? {
               ...p,
               currentHop: 1,
-              visitedNodes: [...p.visitedNodes, ...relays],
+              visitedNodes: [...p.visitedNodes, ...hop1Relays],
               status: 'relayed',
             }
           : null
       );
 
-      // Final delivery step
-      setTimeout(() => {
-        const eOnline = nodes.find((n) => n.id === 'Node-E')?.online;
-        const dOnline = nodes.find((n) => n.id === 'Node-D')?.online;
+      if (hopLimit < 2) {
+        setSimLogs((prev) => [
+          `[TTL_EXPIRED] ${newPacket.id} stopped after Hop 1 (HopLimit = ${hopLimit}). Echo Base requires >= 2 hops.`,
+          ...prev.slice(0, 15),
+        ]);
+        setActivePacket((p) => (p ? { ...p, status: simTarget === 'broadcast' ? 'delivered' : 'dropped' } : null));
+        return;
+      }
 
-        if (eOnline) {
+      const t2 = window.setTimeout(() => {
+        // Compute shortest path depth from Node-A using online neighbors up to hopLimit
+        const dist = new Map<string, number>([['Node-A', 0]]);
+        const queue: string[] = ['Node-A'];
+        while (queue.length > 0) {
+          const curr = queue.shift()!;
+          const d = dist.get(curr)!;
+          if (d >= hopLimit) continue;
+          for (const next of MESH_ADJACENCY[curr] || []) {
+            if (isOnline(next) && !dist.has(next)) {
+              dist.set(next, d + 1);
+              queue.push(next);
+            }
+          }
+        }
+
+        const echoDist = dist.get('Node-E');
+        const reached = Array.from(dist.keys());
+
+        if (echoDist !== undefined && echoDist <= hopLimit) {
           setSimLogs((prev) => [
-            `[ACK] ${newPacket.id} delivered to Echo Base (Node-E)! Auto-ACK confirmed via MeshCore protocol.`,
+            `[ACK] ${newPacket.id} delivered to Echo Base (Node-E) in ${echoDist} hops! Auto-ACK confirmed.`,
             ...prev.slice(0, 15),
           ]);
           setActivePacket((p) =>
             p
               ? {
                   ...p,
-                  currentHop: 2,
-                  visitedNodes: [...p.visitedNodes, 'Node-E', ...(dOnline ? ['Node-D'] : [])],
+                  currentHop: echoDist,
+                  visitedNodes: reached,
                   status: 'delivered',
                 }
               : null
           );
         } else {
           setSimLogs((prev) => [
-            `[TIMEOUT] Target Node-E offline. Packet stored in neighbor node queue (Store-and-Forward mode).`,
+            `[TIMEOUT] Target Node-E unreachable within ${hopLimit} hops. Stored in relay queue (Store-and-Forward mode).`,
             ...prev.slice(0, 15),
           ]);
-          setActivePacket((p) => (p ? { ...p, status: 'dropped' } : null));
+          setActivePacket((p) =>
+            p ? { ...p, visitedNodes: reached, status: 'dropped' } : null
+          );
         }
-      }, 1200 / simSpeed);
-    }, 1000 / simSpeed);
+      }, 1100 / simSpeed);
+      simTimersRef.current.push(t2);
+    }, 900 / simSpeed);
+    simTimersRef.current.push(t1);
   };
 
   const fileConfigs = {
@@ -285,8 +368,17 @@ export const MeshChatStudy: React.FC = () => {
     },
   };
 
+  const stopFileTransferSimulation = () => {
+    if (transferTimerRef.current) {
+      clearInterval(transferTimerRef.current);
+      transferTimerRef.current = null;
+    }
+    setIsTransferring(false);
+  };
+
   const startFileTransferSimulation = () => {
     if (isTransferring) return;
+    stopFileTransferSimulation();
     const cfg = fileConfigs[selectedFileType];
     setIsTransferring(true);
     setTransferProgress(0);
@@ -311,24 +403,22 @@ export const MeshChatStudy: React.FC = () => {
 
       let chunk = 0;
       const total = cfg.pureLoraChunks;
-      const interval = setInterval(() => {
+      transferTimerRef.current = window.setInterval(() => {
         chunk++;
-        setReceivedChunks((prev) => [...prev, chunk]);
-        const progress = Math.round((chunk / total) * 100);
-        setTransferProgress(progress);
-        setTransferSpeedMbps(0.0024); // 2.4 kbps
+        const scaledBlock = Math.min(24, Math.ceil((chunk / total) * 24));
+        setReceivedChunks(Array.from({ length: scaledBlock }, (_, idx) => idx + 1));
+        setTransferProgress(Math.round((chunk / total) * 100));
+        setTransferSpeedMbps(0.0024);
 
         if (chunk >= total) {
-          clearInterval(interval);
-          setIsTransferring(false);
+          stopFileTransferSimulation();
           setTransferLogs((prev) => [
             `[COMPLETED] ${cfg.name} reassembled successfully on peer node! Verified SHA-256 Checksum. Total Cost: $0.00`,
             ...prev.slice(0, 15),
           ]);
         }
-      }, 400);
+      }, 150);
     } else {
-      // Hybrid Dual-Band Mode
       setTransferLogs((prev) => [
         `[CONTROL_PLANE] Exchanged file manifest over LoRa (15 km range): "${cfg.name}" • Size: ${cfg.size} • SHA-256: e8f3c9...`,
         `[HANDSHAKE] LoRa negotiated direct P2P Data Channel via ad-hoc 802.11s Wi-Fi / WebRTC / BLE 5.0 ($0.00 Infrastructure)...`,
@@ -337,17 +427,15 @@ export const MeshChatStudy: React.FC = () => {
       ]);
 
       let chunk = 0;
-      const totalChunks = 24; // Visual representation
-      const interval = setInterval(() => {
+      const totalChunks = 24;
+      transferTimerRef.current = window.setInterval(() => {
         chunk++;
         setReceivedChunks((prev) => [...prev, chunk]);
-        const progress = Math.round((chunk / totalChunks) * 100);
-        setTransferProgress(progress);
+        setTransferProgress(Math.round((chunk / totalChunks) * 100));
         setTransferSpeedMbps(parseFloat(cfg.hybridSpeed.split(' ')[0]));
 
         if (chunk >= totalChunks) {
-          clearInterval(interval);
-          setIsTransferring(false);
+          stopFileTransferSimulation();
           setTransferLogs((prev) => [
             `[COMPLETED] ${cfg.name} (${cfg.size}) transferred in ${cfg.hybridTime} at $0.00 cost!`,
             `[INTEGRITY] AES-256 decrypted, MD5 & SHA-256 validated, file saved to local filesystem.`,
@@ -750,27 +838,25 @@ export const MeshChatStudy: React.FC = () => {
                 <line x1="68%" y1="35%" x2="88%" y2="55%" stroke="#334155" strokeWidth="2" strokeDasharray="4" />
 
                 {/* Animated active packet path */}
-                {activePacket && activePacket.status !== 'dropped' && (
-                  <circle
-                    cx={
-                      activePacket.currentHop === 0
-                        ? '15%'
-                        : activePacket.currentHop === 1
-                        ? '40%'
-                        : '88%'
-                    }
-                    cy={
-                      activePacket.currentHop === 0
-                        ? '50%'
-                        : activePacket.currentHop === 1
-                        ? '25%'
-                        : '55%'
-                    }
-                    r="8"
-                    fill="#6366f1"
-                    className="animate-ping"
-                  />
-                )}
+                {activePacket && activePacket.status !== 'dropped' && (() => {
+                  const hop1Node =
+                    activePacket.visitedNodes.includes('Node-B')
+                      ? nodes.find((n) => n.id === 'Node-B')
+                      : nodes.find((n) => n.id === 'Node-C');
+                  const cx =
+                    activePacket.currentHop === 0
+                      ? '15%'
+                      : activePacket.currentHop === 1 && hop1Node
+                      ? `${hop1Node.x}%`
+                      : '88%';
+                  const cy =
+                    activePacket.currentHop === 0
+                      ? '50%'
+                      : activePacket.currentHop === 1 && hop1Node
+                      ? `${hop1Node.y}%`
+                      : '55%';
+                  return <circle cx={cx} cy={cy} r="8" fill="#10b981" className="animate-ping" />;
+                })()}
               </svg>
 
               {/* Node components positioned in topology */}
@@ -906,12 +992,17 @@ export const MeshChatStudy: React.FC = () => {
                 <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
               </div>
               <div className="font-mono text-[11px] text-slate-300 space-y-1 max-h-40 overflow-y-auto pr-2">
-                {simLogs.map((log, idx) => (
-                  <div key={idx} className="leading-relaxed">
-                    <span className="text-indigo-400">{log.split(']')[0]}]</span>
-                    <span>{log.split(']')[1]}</span>
-                  </div>
-                ))}
+                {simLogs.map((log, idx) => {
+                  const endBracket = log.indexOf(']');
+                  const prefix = endBracket >= 0 ? log.slice(0, endBracket + 1) : '';
+                  const rest = endBracket >= 0 ? log.slice(endBracket + 1) : log;
+                  return (
+                    <div key={idx} className="leading-relaxed">
+                      {prefix && <span className="text-indigo-400">{prefix}</span>}
+                      <span>{rest}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -958,6 +1049,7 @@ export const MeshChatStudy: React.FC = () => {
                   <button
                     key={key}
                     onClick={() => {
+                      stopFileTransferSimulation();
                       setSelectedFileType(key);
                       setTransferProgress(0);
                       setReceivedChunks([]);
@@ -1091,12 +1183,17 @@ export const MeshChatStudy: React.FC = () => {
                 <span className="text-[10px] text-emerald-400 font-mono font-bold">COST: $0.00</span>
               </div>
               <div className="font-mono text-[11px] text-slate-300 space-y-1 max-h-36 overflow-y-auto pr-2">
-                {transferLogs.map((log, idx) => (
-                  <div key={idx} className="leading-relaxed">
-                    <span className="text-emerald-400">{log.split(']')[0]}]</span>
-                    <span>{log.split(']')[1]}</span>
-                  </div>
-                ))}
+                {transferLogs.map((log, idx) => {
+                  const endBracket = log.indexOf(']');
+                  const prefix = endBracket >= 0 ? log.slice(0, endBracket + 1) : '';
+                  const rest = endBracket >= 0 ? log.slice(endBracket + 1) : log;
+                  return (
+                    <div key={idx} className="leading-relaxed">
+                      {prefix && <span className="text-emerald-400">{prefix}</span>}
+                      <span>{rest}</span>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           </div>
@@ -1249,6 +1346,13 @@ export const MeshChatStudy: React.FC = () => {
               )}
             </div>
 
+            {repoError && (
+              <div className="mb-4 p-3.5 bg-red-950/40 border border-red-500/30 rounded-xl text-red-200 text-xs flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+                <span>{repoError}</span>
+              </div>
+            )}
+
             {loadingRepo ? (
               <div className="py-12 flex flex-col items-center justify-center gap-3">
                 <RefreshCw className="w-6 h-6 text-indigo-400 animate-spin" />
@@ -1317,6 +1421,19 @@ export const MeshChatStudy: React.FC = () => {
                         </div>
                       ))}
                     </div>
+                  </div>
+                )}
+
+                {/* README Preview */}
+                {readme && (
+                  <div className="pt-6 border-t border-slate-800">
+                    <h4 className="text-sm font-bold text-slate-200 mb-3 flex items-center gap-2">
+                      <BookOpen className="w-4 h-4 text-emerald-400" />
+                      <span>Repository README.md</span>
+                    </h4>
+                    <pre className="p-4 bg-slate-950 border border-slate-800 rounded-xl text-xs font-mono text-slate-300 overflow-auto max-h-64 whitespace-pre-wrap leading-relaxed">
+                      {readme}
+                    </pre>
                   </div>
                 )}
               </div>
