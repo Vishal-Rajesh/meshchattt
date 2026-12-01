@@ -26,6 +26,11 @@ class HybridFileService extends ChangeNotifier {
     required TransferMode mode,
   }) async {
     lastError = null;
+    if (channel == null) {
+      lastError = 'No active relay connection. Open the Radio tab and start Phone Relay Host or connect to a peer relay first.';
+      notifyListeners();
+      return;
+    }
     final picked = await FilePicker.platform.pickFiles(withData: true);
     if (picked == null || picked.files.isEmpty) return;
 
