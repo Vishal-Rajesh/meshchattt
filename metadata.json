@@ -1,0 +1,6 @@
+{
+  "name": "GitHub Connect",
+  "description": "Comprehensive study and exploration hub for MeshChat LoRa mesh radio repositories alongside GitHub OAuth repository integration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
