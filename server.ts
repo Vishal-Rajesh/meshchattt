@@ -567,6 +567,19 @@ app.get('/api/flutter/files', (_req, res) => {
   }
 });
 
+app.get('/MeshChat_Working_Mechanism_and_Technical_Concepts.pdf', (_req, res) => {
+  const pdfPath = path.resolve(process.cwd(), 'public/MeshChat_Working_Mechanism_and_Technical_Concepts.pdf');
+  if (!fs.existsSync(pdfPath)) {
+    return res.status(404).send('PDF not found');
+  }
+  res.setHeader('Content-Type', 'application/pdf');
+  res.setHeader(
+    'Content-Disposition',
+    'attachment; filename="MeshChat - Working Mechanism and Technical Concepts.pdf"'
+  );
+  return res.sendFile(pdfPath);
+});
+
 // ============================================================================
 // REAL-TIME MESH RELAY (WebSockets on /ws — Server-Authoritative State)
 // ============================================================================

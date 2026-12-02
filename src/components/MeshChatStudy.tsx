@@ -6,6 +6,7 @@ import {
   Cpu,
   GitBranch,
   ExternalLink,
+  Download,
   Shield,
   Zap,
   Terminal,
@@ -468,6 +469,14 @@ export const MeshChatStudy: React.FC<MeshChatStudyProps> = ({ authToken }) => {
           </div>
 
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+            <a
+              href="/MeshChat_Working_Mechanism_and_Technical_Concepts.pdf"
+              download="MeshChat – Working Mechanism and Technical Concepts.pdf"
+              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-600/20"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download Viva PDF</span>
+            </a>
             <a
               href="https://github.com/andrewdavidmackenzie/meshchat"
               target="_blank"
