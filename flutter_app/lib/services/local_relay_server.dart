@@ -2,6 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import '../models/mesh_models.dart';
+
+class _FileRouteMeta {
+  final String senderId;
+  final String? targetId;
+  const _FileRouteMeta(this.senderId, this.targetId);
+}
 
 class LocalRelayServer {
   static const int defaultPort = 3000;
@@ -9,16 +16,30 @@ class LocalRelayServer {
 
   HttpServer? _httpServer;
   RawDatagramSocket? _udpSocket;
+  String _hostName = 'MeshChat Device';
   final Map<WebSocket, String> _sockets = {};
   final Map<String, Map<String, dynamic>> _peers = {};
   final List<Map<String, dynamic>> _messages = [];
   final Map<String, List<Map<String, dynamic>>> _storeAndForward = {};
+  final Map<String, _FileRouteMeta> _fileRoutes = {};
   final Random _rng = Random();
 
   bool get isRunning => _httpServer != null;
   int get connectedClientCount => _sockets.length;
+  String get hostName => _hostName;
 
-  Future<List<String>> start({int port = defaultPort}) async {
+  void updateHostName(String name) {
+    final clean = name.trim();
+    if (clean.isNotEmpty) {
+      _hostName = clean;
+    }
+  }
+
+  Future<List<String>> start({
+    int port = defaultPort,
+    String hostName = 'MeshChat Device',
+  }) async {
+    updateHostName(hostName);
     if (_httpServer != null) {
       return getLocalIpAddresses();
     }
@@ -30,7 +51,11 @@ class LocalRelayServer {
         _handleClient(ws);
       } else if (req.uri.path == '/api/health') {
         req.response.headers.contentType = ContentType.json;
-        req.response.write(jsonEncode({'status': 'ok', 'peers': _peers.length}));
+        req.response.write(jsonEncode({
+          'status': 'ok',
+          'hostName': _hostName,
+          'peers': _peers.length,
+        }));
         await req.response.close();
       } else {
         req.response.statusCode = HttpStatus.notFound;
@@ -51,12 +76,13 @@ class LocalRelayServer {
         if (dg == null) return;
         final payload = utf8.decode(dg.data, allowMalformed: true).trim();
         if (payload == 'MESHCHAT_DISCOVER') {
-          final reply = utf8.encode('MESHCHAT_RELAY:$port');
+          final safeName = _hostName.replaceAll('|', ' ').replaceAll('\n', ' ');
+          final reply = utf8.encode('MESHCHAT_RELAY:$port|$safeName');
           _udpSocket?.send(reply, dg.address, dg.port);
         }
       });
     } catch (_) {
-      // UDP beacon is best-effort; manual IP connection still works
+      // UDP beacon is best-effort
     }
 
     return getLocalIpAddresses();
@@ -77,12 +103,21 @@ class LocalRelayServer {
     var assignedId = 'NODE-${(1000 + _rng.nextInt(8999))}';
     _sockets[ws] = assignedId;
 
-    ws.add(jsonEncode({
-      'type': 'state:sync',
-      'selfId': assignedId,
-      'peers': _sortedPeers(),
-      'messages': _messages,
-    }));
+    void sendSync() {
+      final visible = _messages.where((m) {
+        final t = m['targetId'] as String?;
+        return t == null || t.isEmpty || t == assignedId || m['senderId'] == assignedId;
+      }).toList();
+      ws.add(jsonEncode({
+        'type': 'state:sync',
+        'selfId': assignedId,
+        'hostName': _hostName,
+        'peers': _sortedPeers(),
+        'messages': visible,
+      }));
+    }
+
+    sendSync();
 
     ws.listen(
       (raw) {
@@ -93,7 +128,8 @@ class LocalRelayServer {
 
           if (type == 'peer:join' || type == 'peer:update') {
             final reqId = (msg['id'] as String?)?.trim();
-            if (type == 'peer:join' && reqId != null && reqId.isNotEmpty && reqId != assignedId) {
+            final idChanged = type == 'peer:join' && reqId != null && reqId.isNotEmpty && reqId != assignedId;
+            if (idChanged) {
               _peers.remove(assignedId);
               assignedId = reqId;
               _sockets[ws] = assignedId;
@@ -110,6 +146,9 @@ class LocalRelayServer {
               'lastSeen': DateTime.now().millisecondsSinceEpoch,
             };
             _peers[assignedId] = peer;
+            if (idChanged) {
+              sendSync();
+            }
             _broadcast({'type': 'peers:updated', 'peers': _sortedPeers()});
 
             if (peer['online'] == true) {
@@ -117,7 +156,11 @@ class LocalRelayServer {
               if (queued != null) {
                 for (final q in queued) {
                   q['ackStatus'] = 'acked';
-                  _broadcast({'type': 'message:received', 'message': q});
+                  _deliverToPeers(
+                    targetId: q['targetId'] as String?,
+                    senderId: q['senderId'] as String,
+                    payload: {'type': 'message:received', 'message': q},
+                  );
                 }
               }
             }
@@ -162,12 +205,37 @@ class LocalRelayServer {
               _storeAndForward.putIfAbsent(effectiveTarget, () => []).add(record);
             }
 
-            _broadcast({'type': 'message:received', 'message': record});
+            _deliverToPeers(
+              targetId: effectiveTarget,
+              senderId: assignedId,
+              payload: {'type': 'message:received', 'message': record},
+            );
             return;
           }
 
-          if (type == 'file:manifest' || type == 'file:chunk') {
-            _broadcast(msg);
+          if (type == 'file:manifest') {
+            final fileId = msg['id'] as String?;
+            final targetId = (msg['targetId'] as String?)?.trim();
+            final effectiveTarget = (targetId != null && targetId.isNotEmpty) ? targetId : null;
+            if (fileId != null) {
+              _fileRoutes[fileId] = _FileRouteMeta(assignedId, effectiveTarget);
+            }
+            _deliverToPeers(
+              targetId: effectiveTarget,
+              senderId: assignedId,
+              payload: msg,
+            );
+            return;
+          }
+
+          if (type == 'file:chunk') {
+            final fileId = msg['id'] as String?;
+            final route = fileId != null ? _fileRoutes[fileId] : null;
+            _deliverToPeers(
+              targetId: route?.targetId,
+              senderId: route?.senderId ?? assignedId,
+              payload: msg,
+            );
           }
         } catch (_) {
           // Ignore malformed client payloads
@@ -203,6 +271,25 @@ class LocalRelayServer {
     }
   }
 
+  void _deliverToPeers({
+    required String? targetId,
+    required String senderId,
+    required Map<String, dynamic> payload,
+  }) {
+    if (targetId == null || targetId.isEmpty) {
+      _broadcast(payload);
+      return;
+    }
+    final encoded = jsonEncode(payload);
+    for (final entry in _sockets.entries.toList()) {
+      final client = entry.key;
+      final peerId = entry.value;
+      if (client.readyState == WebSocket.open && (peerId == targetId || peerId == senderId)) {
+        client.add(encoded);
+      }
+    }
+  }
+
   static Future<List<String>> getLocalIpAddresses() async {
     final ips = <String>[];
     try {
@@ -223,10 +310,10 @@ class LocalRelayServer {
     return ips;
   }
 
-  static Future<List<String>> discoverRelays({
+  static Future<List<DiscoveredRelay>> discoverRelays({
     Duration timeout = const Duration(seconds: 2),
   }) async {
-    final found = <String>{};
+    final foundByUrl = <String, DiscoveredRelay>{};
     RawDatagramSocket? socket;
     try {
       socket = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
@@ -238,8 +325,14 @@ class LocalRelayServer {
         if (dg == null) return;
         final text = utf8.decode(dg.data, allowMalformed: true).trim();
         if (text.startsWith('MESHCHAT_RELAY:')) {
-          final port = text.split(':').last;
-          found.add('ws://${dg.address.address}:$port/ws');
+          final body = text.substring('MESHCHAT_RELAY:'.length);
+          final sepIdx = body.indexOf('|');
+          final port = sepIdx >= 0 ? body.substring(0, sepIdx).trim() : body.trim();
+          final deviceName = sepIdx >= 0 && body.substring(sepIdx + 1).trim().isNotEmpty
+              ? body.substring(sepIdx + 1).trim()
+              : 'Nearby Phone';
+          final url = 'ws://${dg.address.address}:$port/ws';
+          foundByUrl[url] = DiscoveredRelay(name: deviceName, url: url);
         }
       });
 
@@ -261,6 +354,6 @@ class LocalRelayServer {
     } finally {
       socket?.close();
     }
-    return found.toList();
+    return foundByUrl.values.toList();
   }
 }

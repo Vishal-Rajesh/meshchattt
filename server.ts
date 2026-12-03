@@ -617,6 +617,8 @@ interface StoredFileTransfer {
   sha256: string;
   senderId: string;
   senderCallsign: string;
+  targetId: string | null;
+  targetCallsign: string | null;
   mode: 'hybrid' | 'pure-lora';
   totalChunks: number;
   chunks: string[]; // base64 slices
@@ -656,7 +658,7 @@ const messageHistory: MeshMessageRecord[] = [
     senderCallsign: 'Bravo Relay',
     channel: '#LongFast',
     targetId: null,
-    body: 'Relay beacon active on 915 MHz. Ready for multi-hop packets and hybrid file transfers.',
+    body: 'Relay beacon active. Ready for 1-to-1 private messages, channels, and file sharing.',
     hopLimit: 3,
     hopsUsed: 1,
     wantAck: true,
@@ -676,6 +678,19 @@ function broadcastAll(payload: unknown) {
   }
 }
 
+function deliverToPeers(targetId: string | null, senderId: string, payload: unknown) {
+  if (!targetId) {
+    broadcastAll(payload);
+    return;
+  }
+  const encoded = JSON.stringify(payload);
+  for (const [client, peerId] of connectedSockets.entries()) {
+    if (client.readyState === WebSocket.OPEN && (peerId === targetId || peerId === senderId)) {
+      client.send(encoded);
+    }
+  }
+}
+
 function getAllPeers(): MeshPeerState[] {
   return Array.from(peersMap.values()).sort((a, b) => b.lastSeen - a.lastSeen);
 }
@@ -687,14 +702,13 @@ function attachWebSocketRelay(server: http.Server) {
     let assignedPeerId = `NODE-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     connectedSockets.set(ws, assignedPeerId);
 
-    // Initial sync with existing peers, messages, and completed file manifests
-    ws.send(
-      JSON.stringify({
-        type: 'state:sync',
-        selfId: assignedPeerId,
-        peers: getAllPeers(),
-        messages: messageHistory,
-        files: Array.from(activeFiles.values()).map((f) => ({
+    const sendSync = () => {
+      const visibleMessages = messageHistory.filter(
+        (m) => !m.targetId || m.senderId === assignedPeerId || m.targetId === assignedPeerId
+      );
+      const visibleFiles = Array.from(activeFiles.values())
+        .filter((f) => !f.targetId || f.senderId === assignedPeerId || f.targetId === assignedPeerId)
+        .map((f) => ({
           id: f.id,
           fileName: f.fileName,
           mimeType: f.mimeType,
@@ -702,13 +716,26 @@ function attachWebSocketRelay(server: http.Server) {
           sha256: f.sha256,
           senderId: f.senderId,
           senderCallsign: f.senderCallsign,
+          targetId: f.targetId,
+          targetCallsign: f.targetCallsign,
           mode: f.mode,
           totalChunks: f.totalChunks,
           receivedChunks: f.chunks.filter(Boolean).length,
           timestamp: f.timestamp,
-        })),
-      })
-    );
+        }));
+
+      ws.send(
+        JSON.stringify({
+          type: 'state:sync',
+          selfId: assignedPeerId,
+          peers: getAllPeers(),
+          messages: visibleMessages,
+          files: visibleFiles,
+        })
+      );
+    };
+
+    sendSync();
 
     ws.on('message', (raw) => {
       try {
@@ -717,7 +744,8 @@ function attachWebSocketRelay(server: http.Server) {
 
         if (msg.type === 'peer:join' || msg.type === 'peer:update') {
           const requestedId = typeof msg.id === 'string' && msg.id.trim() ? msg.id.trim().slice(0, 32) : assignedPeerId;
-          if (msg.type === 'peer:join' && requestedId !== assignedPeerId) {
+          const idChanged = msg.type === 'peer:join' && requestedId !== assignedPeerId;
+          if (idChanged) {
             peersMap.delete(assignedPeerId);
             assignedPeerId = requestedId;
             connectedSockets.set(ws, assignedPeerId);
@@ -734,6 +762,9 @@ function attachWebSocketRelay(server: http.Server) {
             lastSeen: Date.now(),
           };
           peersMap.set(assignedPeerId, peer);
+          if (idChanged) {
+            sendSync();
+          }
           broadcastAll({ type: 'peers:updated', peers: getAllPeers() });
 
           // Flush Store-and-Forward queue if peer is now online
@@ -744,7 +775,7 @@ function attachWebSocketRelay(server: http.Server) {
               for (const qMsg of queued) {
                 qMsg.ackStatus = 'acked';
                 qMsg.hopsUsed = Math.min(qMsg.hopLimit, 2);
-                broadcastAll({ type: 'message:received', message: qMsg });
+                deliverToPeers(qMsg.targetId, qMsg.senderId, { type: 'message:received', message: qMsg });
               }
             }
           }
@@ -789,15 +820,21 @@ function attachWebSocketRelay(server: http.Server) {
             storeAndForwardQueue.set(targetId, list);
           }
 
-          broadcastAll({ type: 'message:received', message: record });
+          deliverToPeers(targetId, assignedPeerId, { type: 'message:received', message: record });
           return;
         }
 
         if (msg.type === 'file:manifest') {
           const sizeBytes = Number(msg.sizeBytes) || 0;
-          if (sizeBytes <= 0 || sizeBytes > 10 * 1024 * 1024) return; // 10 MB safety limit
+          if (sizeBytes <= 0 || sizeBytes > 10 * 1024 * 1024) return;
           const totalChunks = Math.max(1, Math.min(2000, Number(msg.totalChunks) || 1));
           const id = String(msg.id || `FILE-${Date.now()}`).slice(0, 48);
+          const targetId = typeof msg.targetId === 'string' && msg.targetId.trim() ? msg.targetId.trim() : null;
+          const targetPeer = targetId ? peersMap.get(targetId) : undefined;
+          const targetCallsign = targetId
+            ? String(msg.targetCallsign || targetPeer?.callsign || 'Direct Peer').slice(0, 28)
+            : null;
+
           const transfer: StoredFileTransfer = {
             id,
             fileName: String(msg.fileName || 'shared.bin').replace(/[/\\]/g, '_').slice(0, 120),
@@ -806,6 +843,8 @@ function attachWebSocketRelay(server: http.Server) {
             sha256: String(msg.sha256 || '').slice(0, 64),
             senderId: assignedPeerId,
             senderCallsign: String(msg.senderCallsign || peersMap.get(assignedPeerId)?.callsign || assignedPeerId).slice(0, 28),
+            targetId,
+            targetCallsign,
             mode: msg.mode === 'pure-lora' ? 'pure-lora' : 'hybrid',
             totalChunks,
             chunks: new Array(totalChunks).fill(''),
@@ -816,7 +855,14 @@ function attachWebSocketRelay(server: http.Server) {
             const oldestKey = activeFiles.keys().next().value;
             if (oldestKey) activeFiles.delete(oldestKey);
           }
-          broadcastAll({ ...msg, id, senderId: assignedPeerId, senderCallsign: transfer.senderCallsign });
+          deliverToPeers(targetId, assignedPeerId, {
+            ...msg,
+            id,
+            senderId: assignedPeerId,
+            senderCallsign: transfer.senderCallsign,
+            targetId,
+            targetCallsign,
+          });
           return;
         }
 
@@ -827,7 +873,7 @@ function attachWebSocketRelay(server: http.Server) {
           if (!transfer || Number.isNaN(index) || index < 0 || index >= transfer.totalChunks) return;
           if (typeof msg.data !== 'string') return;
           transfer.chunks[index] = msg.data;
-          broadcastAll({ type: 'file:chunk', id, index, data: msg.data });
+          deliverToPeers(transfer.targetId, transfer.senderId, { type: 'file:chunk', id, index, data: msg.data });
         }
       } catch (err) {
         console.error('WebSocket message handling error:', err);

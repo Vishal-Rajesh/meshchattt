@@ -14,8 +14,8 @@ interface HeaderProps {
 }
 
 const NAV_ITEMS: { id: MainView; label: string }[] = [
-  { id: 'messenger', label: 'Messenger' },
-  { id: 'file-share', label: 'File Share' },
+  { id: 'messenger', label: 'Messages' },
+  { id: 'file-share', label: 'Files' },
   { id: 'flutter-app', label: 'Flutter App' },
   { id: 'mesh-study', label: 'Architecture' },
   { id: 'github-repos', label: 'GitHub' },
@@ -30,9 +30,8 @@ export const Header: React.FC<HeaderProps> = ({
   onLogout,
 }) => {
   return (
-    <header className="sticky top-0 z-40 w-full bg-[#090D16]/90 backdrop-blur-md border-b border-slate-800/80">
+    <header className="sticky top-0 z-40 w-full bg-[#090D16]/92 backdrop-blur-md border-b border-slate-800/80">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Single-line Brand Title */}
         <button
           type="button"
           onClick={() => onSelectView('messenger')}
@@ -41,8 +40,7 @@ export const Header: React.FC<HeaderProps> = ({
           MeshChat
         </button>
 
-        {/* Zone 2: Concise single-line text nav links */}
-        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
+        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
           {NAV_ITEMS.map((item) => {
             const active = mainView === item.id;
             return (
@@ -50,7 +48,7 @@ export const Header: React.FC<HeaderProps> = ({
                 key={item.id}
                 type="button"
                 onClick={() => onSelectView(item.id)}
-                className={`py-1 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
+                className={`py-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer border-b-2 ${
                   active
                     ? 'text-emerald-400 border-emerald-400'
                     : 'text-slate-400 border-transparent hover:text-slate-100'
@@ -62,14 +60,13 @@ export const Header: React.FC<HeaderProps> = ({
           })}
         </nav>
 
-        {/* Zone 3: Single Primary Action */}
         <div className="flex items-center shrink-0">
           {connected && user ? (
             <button
               type="button"
               onClick={onLogout}
               title={`Signed in as @${user.login} — Click to disconnect`}
-              className="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="min-h-[40px] px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-800 text-xs font-semibold text-slate-200 flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <img
                 src={user.avatar_url}
@@ -83,7 +80,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onConnect}
-              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              className="min-h-[40px] px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
             >
               <Github className="w-3.5 h-3.5" />
               <span>Connect GitHub</span>
@@ -92,7 +89,6 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
       </div>
 
-      {/* Mobile Bottom-Friendly Sub-Nav Strip */}
       <nav className="flex md:hidden items-center justify-around border-t border-slate-800/80 bg-[#090D16] px-2 py-1">
         {NAV_ITEMS.map((item) => {
           const active = mainView === item.id;
@@ -101,7 +97,7 @@ export const Header: React.FC<HeaderProps> = ({
               key={item.id}
               type="button"
               onClick={() => onSelectView(item.id)}
-              className={`min-h-[40px] px-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              className={`min-h-[44px] px-2 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 active ? 'text-emerald-400' : 'text-slate-400'
               }`}
             >

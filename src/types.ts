@@ -143,6 +143,8 @@ export interface LiveSharedFile {
   sha256: string;
   senderId: string;
   senderCallsign: string;
+  targetId?: string | null;
+  targetCallsign?: string | null;
   mode: 'hybrid' | 'pure-lora';
   totalChunks: number;
   receivedChunks: number;

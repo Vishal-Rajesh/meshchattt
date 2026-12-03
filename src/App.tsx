@@ -223,16 +223,20 @@ export default function App() {
             isOffline={mesh.isOffline}
             peers={mesh.peers}
             messages={mesh.messages}
-            logs={mesh.logs}
+            unreadCounts={mesh.unreadCounts}
+            onMarkRead={mesh.markRead}
             onUpdateCallsign={mesh.updateCallsign}
             onToggleOffline={mesh.toggleOffline}
             onSendMessage={mesh.sendMessage}
+            onSendFile={mesh.sendFile}
           />
         )}
 
         {mainView === 'file-share' && (
           <LiveFileShare
             wsConnected={mesh.wsConnected}
+            selfId={mesh.selfId}
+            peers={mesh.peers}
             files={mesh.files}
             fileError={mesh.fileError}
             onClearError={() => mesh.setFileError(null)}

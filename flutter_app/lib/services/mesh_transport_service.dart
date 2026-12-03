@@ -14,17 +14,21 @@ class MeshTransportService extends ChangeNotifier {
 
   String relayUrl = _defaultRelayUrl;
   String localNodeId = 'FL-${DateTime.now().millisecondsSinceEpoch % 10000}';
-  String callsign = 'Mobile-Alpha';
+  String callsign = 'My Phone';
   String ismBand = '865 MHz (IN)';
   String activeChannel = '#LongFast';
+  String? activeDirectPeerId;
+  bool isViewingConversation = false;
+  int currentTabIndex = 0;
 
   bool isWsConnected = false;
   bool isOfflineMode = false;
   bool isBleScanning = false;
   bool isHostingRelay = false;
   bool isDiscoveringRelays = false;
+  String? connectedHostName;
   List<String> hostIpAddresses = [];
-  List<String> discoveredRelayUrls = [];
+  List<DiscoveredRelay> discoveredRelays = [];
   String? lastConnectionError;
 
   BluetoothDevice? connectedBleRadio;
@@ -33,6 +37,7 @@ class MeshTransportService extends ChangeNotifier {
   final List<MeshNode> nodes = [];
   final List<MeshMessage> messages = [];
   final List<String> protocolLogs = [];
+  final Map<String, int> unreadByConversation = {};
   final List<Map<String, dynamic>> _pendingOutbound = [];
   final LocalRelayServer _localRelay = LocalRelayServer();
 
@@ -43,8 +48,30 @@ class MeshTransportService extends ChangeNotifier {
 
   WebSocketChannel? get socketChannel => isWsConnected ? _channel : null;
 
+  String get statusLabel {
+    if (isOfflineMode) return 'Offline (Queueing)';
+    if (isHostingRelay) return 'Hosting nearby';
+    if (isWsConnected) {
+      if (connectedHostName != null && connectedHostName!.isNotEmpty) {
+        return 'Connected to $connectedHostName';
+      }
+      return 'Connected';
+    }
+    return 'Not connected';
+  }
+
+  int get totalUnreadCount {
+    var total = 0;
+    for (final v in unreadByConversation.values) {
+      total += v;
+    }
+    return total;
+  }
+
+  int unreadCountFor(String key) => unreadByConversation[key] ?? 0;
+
   MeshTransportService() {
-    _appendLog('[INIT] MeshChat Flutter node $localNodeId initialized ($ismBand).');
+    _appendLog('[INIT] MeshChat ready as "$callsign" ($ismBand).');
     connectRelay();
   }
 
@@ -54,18 +81,60 @@ class MeshTransportService extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setTabIndex(int index) {
+    currentTabIndex = index;
+    if (index == 0 && isViewingConversation) {
+      final key = activeDirectPeerId ?? activeChannel;
+      unreadByConversation.remove(key);
+    }
+    notifyListeners();
+  }
+
   void setChannel(String channel) {
     activeChannel = channel;
+    activeDirectPeerId = null;
+    unreadByConversation.remove(channel);
     notifyListeners();
+  }
+
+  void openChannelChat(String channel) {
+    activeChannel = channel;
+    activeDirectPeerId = null;
+    isViewingConversation = true;
+    currentTabIndex = 0;
+    unreadByConversation.remove(channel);
+    notifyListeners();
+  }
+
+  void openDirectChat(String peerId) {
+    activeDirectPeerId = peerId;
+    isViewingConversation = true;
+    currentTabIndex = 0;
+    unreadByConversation.remove(peerId);
+    notifyListeners();
+  }
+
+  void closeConversation() {
+    isViewingConversation = false;
+    notifyListeners();
+  }
+
+  MeshNode? peerById(String id) {
+    for (final n in nodes) {
+      if (n.id == id) return n;
+    }
+    return null;
   }
 
   void updateConfig({String? newCallsign, String? newRelayUrl, String? newBand}) {
     if (newCallsign != null && newCallsign.trim().isNotEmpty) {
       callsign = newCallsign.trim();
+      _localRelay.updateHostName(callsign);
     }
     if (newBand != null) ismBand = newBand;
     if (newRelayUrl != null && newRelayUrl.trim().isNotEmpty && newRelayUrl.trim() != relayUrl) {
       relayUrl = newRelayUrl.trim();
+      connectedHostName = null;
       connectRelay();
       return;
     }
@@ -82,23 +151,26 @@ class MeshTransportService extends ChangeNotifier {
       await _localRelay.stop();
       isHostingRelay = false;
       hostIpAddresses = [];
-      _appendLog('[HOST] Local phone relay stopped.');
+      connectedHostName = null;
+      _appendLog('[HOST] Local hosting stopped.');
       notifyListeners();
       return;
     }
 
     try {
-      hostIpAddresses = await _localRelay.start(port: LocalRelayServer.defaultPort);
+      hostIpAddresses = await _localRelay.start(
+        port: LocalRelayServer.defaultPort,
+        hostName: callsign,
+      );
       isHostingRelay = true;
+      connectedHostName = callsign;
       relayUrl = 'ws://127.0.0.1:${LocalRelayServer.defaultPort}/ws';
       lastConnectionError = null;
-      _appendLog(
-        '[HOST] Local relay started on port ${LocalRelayServer.defaultPort}. Share IP: ${hostIpAddresses.join(", ")}',
-      );
+      _appendLog('[HOST] Hosting nearby mesh as "$callsign".');
       connectRelay();
     } catch (e) {
-      lastConnectionError = 'Failed to start host relay: $e';
-      _appendLog('[ERR] $lastConnectionError');
+      lastConnectionError = 'Could not start nearby host on this phone.';
+      _appendLog('[ERR] Host start failed: $e');
       notifyListeners();
     }
   }
@@ -106,20 +178,28 @@ class MeshTransportService extends ChangeNotifier {
   Future<void> discoverLocalRelays() async {
     if (isDiscoveringRelays) return;
     isDiscoveringRelays = true;
-    discoveredRelayUrls = [];
+    discoveredRelays = [];
     notifyListeners();
 
     try {
-      discoveredRelayUrls = await LocalRelayServer.discoverRelays();
-      if (discoveredRelayUrls.isEmpty) {
-        _appendLog('[SCAN] No Wi-Fi/Hotspot relays found yet.');
+      discoveredRelays = await LocalRelayServer.discoverRelays();
+      if (discoveredRelays.isEmpty) {
+        _appendLog('[SCAN] No nearby phone hosts found yet.');
       } else {
-        _appendLog('[SCAN] Found relays: ${discoveredRelayUrls.join(", ")}');
+        final names = discoveredRelays.map((r) => r.name).join(', ');
+        _appendLog('[SCAN] Found nearby hosts: $names');
       }
     } finally {
       isDiscoveringRelays = false;
       notifyListeners();
     }
+  }
+
+  void connectToDiscoveredRelay(DiscoveredRelay relay) {
+    relayUrl = relay.url;
+    connectedHostName = relay.name;
+    _appendLog('[CONN] Connecting to ${relay.name}...');
+    connectRelay();
   }
 
   void toggleOfflineSimulation() {
@@ -129,7 +209,7 @@ class MeshTransportService extends ChangeNotifier {
       'callsign': callsign,
       'online': !isOfflineMode,
     });
-    _appendLog('[RADIO] Local node status set to ${isOfflineMode ? "OFFLINE (Store-and-Forward active)" : "ONLINE"}');
+    _appendLog('[STATUS] ${isOfflineMode ? "Offline mode active (queuing messages)" : "Back online"}');
     notifyListeners();
   }
 
@@ -141,7 +221,7 @@ class MeshTransportService extends ChangeNotifier {
 
     final trimmedUrl = relayUrl.trim();
     if (trimmedUrl.isEmpty) {
-      lastConnectionError = 'Relay URL cannot be empty.';
+      lastConnectionError = 'Connection address cannot be empty.';
       notifyListeners();
       return;
     }
@@ -149,7 +229,7 @@ class MeshTransportService extends ChangeNotifier {
     try {
       final uri = Uri.parse(trimmedUrl);
       if (!uri.hasScheme || (uri.scheme != 'ws' && uri.scheme != 'wss')) {
-        lastConnectionError = 'Relay URL must start with ws:// or wss://';
+        lastConnectionError = 'Custom server URL must start with ws:// or wss://';
         _appendLog('[ERR] $lastConnectionError');
         notifyListeners();
         return;
@@ -165,13 +245,13 @@ class MeshTransportService extends ChangeNotifier {
         },
         onError: (err) {
           isWsConnected = false;
-          lastConnectionError = 'Could not connect to $trimmedUrl';
-          _appendLog('[WARN] Relay connection error: $err');
+          lastConnectionError = 'Could not reach nearby host. Make sure both phones are on the same hotspot or Wi-Fi.';
+          _appendLog('[WARN] Connection error: $err');
           notifyListeners();
         },
         onDone: () {
           isWsConnected = false;
-          _appendLog('[INFO] Relay disconnected.');
+          _appendLog('[INFO] Disconnected from host.');
           notifyListeners();
         },
       );
@@ -185,8 +265,8 @@ class MeshTransportService extends ChangeNotifier {
       });
     } catch (e) {
       isWsConnected = false;
-      lastConnectionError = 'Failed to connect: $e';
-      _appendLog('[ERR] Failed to open WebSocket relay: $e');
+      lastConnectionError = 'Could not connect to nearby host.';
+      _appendLog('[ERR] WebSocket connect error: $e');
       notifyListeners();
     }
   }
@@ -195,6 +275,10 @@ class MeshTransportService extends ChangeNotifier {
     final type = event['type'] as String?;
     switch (type) {
       case 'state:sync':
+        final host = event['hostName'] as String?;
+        if (host != null && host.trim().isNotEmpty) {
+          connectedHostName = host.trim();
+        }
         nodes
           ..clear()
           ..addAll((event['peers'] as List<dynamic>).map((e) => MeshNode.fromJson(e as Map<String, dynamic>)));
@@ -202,14 +286,14 @@ class MeshTransportService extends ChangeNotifier {
           ..clear()
           ..addAll((event['messages'] as List<dynamic>).map((e) => MeshMessage.fromJson(e as Map<String, dynamic>)));
         isWsConnected = true;
-        _appendLog('[SYNC] Synchronized ${nodes.length} peers and ${messages.length} mesh packets.');
+        _appendLog('[SYNC] Synced ${nodes.length} people and ${messages.length} messages.');
         if (_pendingOutbound.isNotEmpty) {
           final toFlush = List<Map<String, dynamic>>.from(_pendingOutbound);
           _pendingOutbound.clear();
           for (final pkt in toFlush) {
             _sendWs(pkt);
           }
-          _appendLog('[FLUSH] Sent ${toFlush.length} queued local packet(s) to relay.');
+          _appendLog('[FLUSH] Delivered ${toFlush.length} queued message(s).');
         }
         break;
       case 'peers:updated':
@@ -220,12 +304,25 @@ class MeshTransportService extends ChangeNotifier {
       case 'message:received':
         final msg = MeshMessage.fromJson(event['message'] as Map<String, dynamic>);
         final idx = messages.indexWhere((m) => m.id == msg.id || m.packetId == msg.packetId);
-        if (idx >= 0) {
+        final isNew = idx < 0;
+        if (!isNew) {
           messages[idx] = msg;
         } else {
           messages.add(msg);
+          if (msg.senderId != localNodeId) {
+            final convKey = msg.targetId != null
+                ? (msg.senderId == localNodeId ? msg.targetId! : msg.senderId)
+                : msg.channel;
+            final currentlyOpen = currentTabIndex == 0 &&
+                isViewingConversation &&
+                ((msg.targetId != null && activeDirectPeerId == convKey) ||
+                    (msg.targetId == null && activeDirectPeerId == null && activeChannel == convKey));
+            if (!currentlyOpen) {
+              unreadByConversation[convKey] = (unreadByConversation[convKey] ?? 0) + 1;
+            }
+          }
         }
-        _appendLog('[RX] ${msg.packetId} (${msg.channel}) from ${msg.senderCallsign} • ${msg.ackStatus.name.toUpperCase()}');
+        _appendLog('[RX] From ${msg.senderCallsign} · ${msg.ackStatus.name.toUpperCase()}');
         break;
       case 'file:manifest':
       case 'file:chunk':
@@ -268,7 +365,8 @@ class MeshTransportService extends ChangeNotifier {
 
     if (isWsConnected && _channel != null) {
       _sendWs(payload);
-      _appendLog('[TX] $pktId -> ${targetId ?? activeChannel} (TTL: $hopLimit)');
+      final destName = targetId != null ? (peerById(targetId)?.callsign ?? 'Peer') : activeChannel;
+      _appendLog('[TX] Sent to $destName');
     } else {
       _pendingOutbound.add(payload);
       messages.add(
@@ -287,7 +385,7 @@ class MeshTransportService extends ChangeNotifier {
           timestamp: DateTime.now(),
         ),
       );
-      _appendLog('[QUEUE] $pktId stored locally until relay or BLE link is active.');
+      _appendLog('[QUEUE] Message saved locally until connected.');
       notifyListeners();
     }
   }
@@ -306,7 +404,7 @@ class MeshTransportService extends ChangeNotifier {
       });
       await FlutterBluePlus.startScan(timeout: const Duration(seconds: 6));
     } catch (e) {
-      _appendLog('[BLE] Scan unavailable on current host: $e');
+      _appendLog('[BLE] Scan unavailable: $e');
     } finally {
       isBleScanning = false;
       notifyListeners();
@@ -316,7 +414,7 @@ class MeshTransportService extends ChangeNotifier {
   Future<void> connectBleRadio(BluetoothDevice device) async {
     await device.connect(autoConnect: false);
     connectedBleRadio = device;
-    _appendLog('[BLE] Connected to LoRa hardware radio: ${device.platformName}');
+    _appendLog('[BLE] Paired with ${device.platformName.isEmpty ? "LoRa Radio" : device.platformName}');
     notifyListeners();
   }
 

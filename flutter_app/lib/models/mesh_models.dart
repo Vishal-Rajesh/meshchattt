@@ -5,6 +5,16 @@ enum AckStatus { transmitting, relayed, acked, queued, dropped }
 
 enum TransferMode { hybridDualBand, pureLora }
 
+class DiscoveredRelay {
+  final String name;
+  final String url;
+
+  const DiscoveredRelay({
+    required this.name,
+    required this.url,
+  });
+}
+
 class MeshNode {
   final String id;
   final String callsign;
@@ -121,6 +131,8 @@ class SharedFileRecord {
   final String sha256;
   final String senderId;
   final String senderCallsign;
+  final String? targetId;
+  final String? targetCallsign;
   final TransferMode mode;
   final int totalChunks;
   final int receivedChunks;
@@ -135,6 +147,8 @@ class SharedFileRecord {
     required this.sha256,
     required this.senderId,
     required this.senderCallsign,
+    this.targetId,
+    this.targetCallsign,
     required this.mode,
     required this.totalChunks,
     required this.receivedChunks,

@@ -35,7 +35,7 @@ export function useMeshSocket() {
   const [selfId, setSelfId] = useState<string>('');
   const [callsign, setCallsign] = useState<string>(() => {
     const suffix = Math.floor(10 + Math.random() * 89);
-    return `Web-Node-${suffix}`;
+    return `Web User ${suffix}`;
   });
   const [isOffline, setIsOffline] = useState(false);
   const [peers, setPeers] = useState<MeshPeer[]>([]);
@@ -43,12 +43,15 @@ export function useMeshSocket() {
   const [files, setFiles] = useState<LiveSharedFile[]>([]);
   const [logs, setLogs] = useState<string[]>([]);
   const [fileError, setFileError] = useState<string | null>(null);
+  const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
 
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
   const incomingBuffersRef = useRef<Map<string, { meta: LiveSharedFile; chunks: (Uint8Array | null)[] }>>(new Map());
   const callsignRef = useRef(callsign);
   const isOfflineRef = useRef(isOffline);
+  const selfIdRef = useRef(selfId);
+  const activeConversationRef = useRef<string>('#LongFast');
 
   useEffect(() => {
     callsignRef.current = callsign;
@@ -58,8 +61,22 @@ export function useMeshSocket() {
     isOfflineRef.current = isOffline;
   }, [isOffline]);
 
+  useEffect(() => {
+    selfIdRef.current = selfId;
+  }, [selfId]);
+
   const appendLog = useCallback((entry: string) => {
     setLogs((prev) => [entry, ...prev].slice(0, 40));
+  }, []);
+
+  const markRead = useCallback((conversationKey: string) => {
+    activeConversationRef.current = conversationKey;
+    setUnreadCounts((prev) => {
+      if (!prev[conversationKey]) return prev;
+      const next = { ...prev };
+      delete next[conversationKey];
+      return next;
+    });
   }, []);
 
   useEffect(() => {
@@ -81,7 +98,7 @@ export function useMeshSocket() {
             online: !isOfflineRef.current,
           })
         );
-        appendLog('Relay socket connected.');
+        appendLog('Connected to MeshChat relay.');
       };
 
       ws.onmessage = async (event) => {
@@ -89,6 +106,7 @@ export function useMeshSocket() {
           const data = JSON.parse(event.data);
           if (data.type === 'state:sync') {
             setSelfId(data.selfId);
+            selfIdRef.current = data.selfId;
             setPeers(Array.isArray(data.peers) ? data.peers : []);
             setMessages(Array.isArray(data.messages) ? data.messages : []);
             if (Array.isArray(data.files)) {
@@ -100,11 +118,12 @@ export function useMeshSocket() {
                 }))
               );
             }
-            appendLog(`Synchronized ${(data.peers || []).length} peers and ${(data.messages || []).length} packets.`);
+            appendLog(`Synced ${(data.peers || []).length} people and ${(data.messages || []).length} messages.`);
           } else if (data.type === 'peers:updated') {
             setPeers(Array.isArray(data.peers) ? data.peers : []);
           } else if (data.type === 'message:received') {
             const incoming: LiveMeshMessage = data.message;
+            let isBrandNew = false;
             setMessages((prev) => {
               const idx = prev.findIndex((m) => m.id === incoming.id);
               if (idx >= 0) {
@@ -112,11 +131,21 @@ export function useMeshSocket() {
                 next[idx] = incoming;
                 return next;
               }
+              isBrandNew = true;
               return [...prev, incoming];
             });
-            appendLog(
-              `RX ${incoming.packetId} (${incoming.channel}) from ${incoming.senderCallsign} · ${incoming.ackStatus.toUpperCase()}`
-            );
+
+            if (isBrandNew && incoming.senderId !== selfIdRef.current) {
+              const convKey = incoming.targetId ? incoming.senderId : incoming.channel;
+              if (activeConversationRef.current !== convKey) {
+                setUnreadCounts((prev) => ({
+                  ...prev,
+                  [convKey]: (prev[convKey] || 0) + 1,
+                }));
+              }
+            }
+
+            appendLog(`Message from ${incoming.senderCallsign} · ${incoming.ackStatus}`);
           } else if (data.type === 'file:manifest') {
             const manifest: LiveSharedFile = {
               id: data.id,
@@ -126,6 +155,8 @@ export function useMeshSocket() {
               sha256: data.sha256,
               senderId: data.senderId,
               senderCallsign: data.senderCallsign,
+              targetId: data.targetId || null,
+              targetCallsign: data.targetCallsign || null,
               mode: data.mode,
               totalChunks: data.totalChunks,
               receivedChunks: 0,
@@ -136,7 +167,7 @@ export function useMeshSocket() {
               chunks: new Array(manifest.totalChunks).fill(null),
             });
             setFiles((prev) => (prev.some((f) => f.id === manifest.id) ? prev : [manifest, ...prev]));
-            appendLog(`Manifest received: ${manifest.fileName} (${manifest.totalChunks} chunks)`);
+            appendLog(`Receiving file: ${manifest.fileName}`);
           } else if (data.type === 'file:chunk') {
             const buf = incomingBuffersRef.current.get(data.id);
             if (!buf) return;
@@ -160,9 +191,7 @@ export function useMeshSocket() {
               verified = actualHash === buf.meta.sha256;
               const blob = new Blob([combined], { type: buf.meta.mimeType });
               blobUrl = URL.createObjectURL(blob);
-              appendLog(
-                `File ${buf.meta.fileName} reassembled (${verified ? 'SHA-256 verified' : 'checksum mismatch'})`
-              );
+              appendLog(`File ${buf.meta.fileName} ready (${verified ? 'verified' : 'checksum mismatch'})`);
             }
 
             setFiles((prev) =>
@@ -227,7 +256,7 @@ export function useMeshSocket() {
           })
         );
       }
-      appendLog(next ? 'Node set to OFFLINE (Store-and-Forward buffering active).' : 'Node back ONLINE.');
+      appendLog(next ? 'Status set to Offline (Store-and-Forward active).' : 'Status set to Online.');
       return next;
     });
   }, [appendLog]);
@@ -249,16 +278,20 @@ export function useMeshSocket() {
           wantAck: opts.wantAck,
         })
       );
-      appendLog(`TX ${packetId} -> ${opts.targetId || opts.channel} (TTL ${opts.hopLimit})`);
+      appendLog(`Sent message to ${opts.targetId ? 'private chat' : opts.channel}`);
     },
     [appendLog]
   );
 
   const sendFile = useCallback(
-    async (file: File, mode: 'hybrid' | 'pure-lora') => {
+    async (
+      file: File,
+      mode: 'hybrid' | 'pure-lora',
+      recipient?: { targetId?: string | null; targetCallsign?: string | null }
+    ) => {
       setFileError(null);
       if (wsRef.current?.readyState !== WebSocket.OPEN) {
-        setFileError('Mesh relay is disconnected. Reconnecting...');
+        setFileError('Not connected yet. Reconnecting...');
         return false;
       }
       if (file.size === 0) {
@@ -266,14 +299,13 @@ export function useMeshSocket() {
         return false;
       }
       if (file.size > 10 * 1024 * 1024) {
-        setFileError('File exceeds 10 MB relay demo limit.');
+        setFileError('File exceeds 10 MB limit.');
         return false;
       }
       if (mode === 'pure-lora' && file.size > PURE_LORA_MAX_BYTES) {
         setFileError(
-          `Duty-Cycle Guard: ${file.name} (${(file.size / 1024).toFixed(1)} KB) exceeds the 25 KB Pure LoRa limit. Switch to Hybrid Dual-Band mode.`
+          `${file.name} (${(file.size / 1024).toFixed(1)} KB) exceeds the 25 KB LoRa limit. Switch to Fast Wi-Fi mode.`
         );
-        appendLog(`BLOCKED Pure LoRa transfer of ${file.name} (exceeds 1% ISM duty cycle).`);
         return false;
       }
 
@@ -293,6 +325,8 @@ export function useMeshSocket() {
           sizeBytes: file.size,
           sha256,
           senderCallsign: callsignRef.current,
+          targetId: recipient?.targetId || null,
+          targetCallsign: recipient?.targetCallsign || null,
           mode,
           totalChunks,
         })
@@ -314,7 +348,7 @@ export function useMeshSocket() {
       }
       return true;
     },
-    [appendLog]
+    []
   );
 
   return {
@@ -327,6 +361,8 @@ export function useMeshSocket() {
     files,
     logs,
     fileError,
+    unreadCounts,
+    markRead,
     setFileError,
     updateCallsign,
     toggleOffline,

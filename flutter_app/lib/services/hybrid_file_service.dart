@@ -19,40 +19,44 @@ class HybridFileService extends ChangeNotifier {
   final Map<String, SharedFileRecord> _pendingMeta = {};
   String? lastError;
 
-  Future<void> pickAndSendFile({
+  Future<bool> pickAndSendFile({
     required WebSocketChannel? channel,
     required String senderId,
     required String senderCallsign,
     required TransferMode mode,
+    String? targetId,
+    String? targetCallsign,
   }) async {
     lastError = null;
     if (channel == null) {
-      lastError = 'No active relay connection. Open the Radio tab and start Phone Relay Host or connect to a peer relay first.';
+      lastError = 'Not connected yet. Open the Connect tab to host or join a nearby phone first.';
       notifyListeners();
-      return;
+      return false;
     }
     final picked = await FilePicker.platform.pickFiles(withData: true);
-    if (picked == null || picked.files.isEmpty) return;
+    if (picked == null || picked.files.isEmpty) return false;
 
     final file = picked.files.first;
     final bytes = file.bytes ?? (file.path != null ? await File(file.path!).readAsBytes() : null);
     if (bytes == null) {
-      lastError = 'Unable to read selected file bytes.';
+      lastError = 'Unable to read selected file.';
       notifyListeners();
-      return;
+      return false;
     }
 
     if (mode == TransferMode.pureLora && bytes.length > pureLoraMaxBytes) {
       lastError =
-          'Duty-Cycle Guard: ${file.name} (${(bytes.length / 1024).toStringAsFixed(1)} KB) exceeds 25 KB Pure LoRa limit. Switch to Hybrid Dual-Band mode.';
+          '${file.name} (${(bytes.length / 1024).toStringAsFixed(1)} KB) exceeds the 25 KB LoRa limit. Switch to Fast Wi-Fi mode.';
       notifyListeners();
-      return;
+      return false;
     }
 
     final chunkSize = mode == TransferMode.pureLora ? pureLoraMtu : hybridChunkSize;
     final totalChunks = (bytes.length / chunkSize).ceil().clamp(1, 100000);
     final sha256Hex = sha256.convert(bytes).toString();
     final transferId = 'FILE-${DateTime.now().millisecondsSinceEpoch}';
+    final cleanTargetId = (targetId != null && targetId.trim().isNotEmpty) ? targetId.trim() : null;
+    final cleanTargetName = cleanTargetId != null ? (targetCallsign ?? 'Direct Peer') : null;
 
     final record = SharedFileRecord(
       id: transferId,
@@ -62,6 +66,8 @@ class HybridFileService extends ChangeNotifier {
       sha256: sha256Hex,
       senderId: senderId,
       senderCallsign: senderCallsign,
+      targetId: cleanTargetId,
+      targetCallsign: cleanTargetName,
       mode: mode,
       totalChunks: totalChunks,
       receivedChunks: 0,
@@ -72,34 +78,36 @@ class HybridFileService extends ChangeNotifier {
     transfers.insert(0, record);
     notifyListeners();
 
-    if (channel != null) {
-      channel.sink.add(jsonEncode({
-        'type': 'file:manifest',
-        'id': transferId,
-        'fileName': file.name,
-        'mimeType': record.mimeType,
-        'sizeBytes': bytes.length,
-        'sha256': sha256Hex,
-        'senderId': senderId,
-        'senderCallsign': senderCallsign,
-        'mode': mode == TransferMode.hybridDualBand ? 'hybrid' : 'pure-lora',
-        'totalChunks': totalChunks,
-      }));
+    channel.sink.add(jsonEncode({
+      'type': 'file:manifest',
+      'id': transferId,
+      'fileName': file.name,
+      'mimeType': record.mimeType,
+      'sizeBytes': bytes.length,
+      'sha256': sha256Hex,
+      'senderId': senderId,
+      'senderCallsign': senderCallsign,
+      if (cleanTargetId != null) 'targetId': cleanTargetId,
+      if (cleanTargetName != null) 'targetCallsign': cleanTargetName,
+      'mode': mode == TransferMode.hybridDualBand ? 'hybrid' : 'pure-lora',
+      'totalChunks': totalChunks,
+    }));
 
-      for (int i = 0; i < totalChunks; i++) {
-        final start = i * chunkSize;
-        final end = (start + chunkSize).clamp(0, bytes.length);
-        final slice = bytes.sublist(start, end);
-        channel.sink.add(jsonEncode({
-          'type': 'file:chunk',
-          'id': transferId,
-          'index': i,
-          'data': base64Encode(slice),
-        }));
-        _updateChunkProgress(transferId, i + 1, bytes);
-        await Future.delayed(Duration(milliseconds: mode == TransferMode.pureLora ? 45 : 10));
-      }
+    for (int i = 0; i < totalChunks; i++) {
+      final start = i * chunkSize;
+      final end = (start + chunkSize).clamp(0, bytes.length);
+      final slice = bytes.sublist(start, end);
+      channel.sink.add(jsonEncode({
+        'type': 'file:chunk',
+        'id': transferId,
+        'index': i,
+        'data': base64Encode(slice),
+      }));
+      _updateChunkProgress(transferId, i + 1, bytes);
+      await Future.delayed(Duration(milliseconds: mode == TransferMode.pureLora ? 45 : 10));
     }
+
+    return true;
   }
 
   void handleIncomingManifest(Map<String, dynamic> data) {
@@ -116,6 +124,8 @@ class HybridFileService extends ChangeNotifier {
       sha256: data['sha256'] as String,
       senderId: data['senderId'] as String,
       senderCallsign: data['senderCallsign'] as String? ?? 'Peer',
+      targetId: data['targetId'] as String?,
+      targetCallsign: data['targetCallsign'] as String?,
       mode: data['mode'] == 'pure-lora' ? TransferMode.pureLora : TransferMode.hybridDualBand,
       totalChunks: total,
       receivedChunks: 0,
@@ -147,7 +157,7 @@ class HybridFileService extends ChangeNotifier {
       if (actualHash == meta.sha256) {
         completed = assembled;
       } else {
-        lastError = 'SHA-256 verification failed for ${meta.fileName}';
+        lastError = 'Integrity check failed for ${meta.fileName}';
       }
     }
     _updateChunkProgress(id, count, completed);
@@ -165,6 +175,8 @@ class HybridFileService extends ChangeNotifier {
       sha256: prev.sha256,
       senderId: prev.senderId,
       senderCallsign: prev.senderCallsign,
+      targetId: prev.targetId,
+      targetCallsign: prev.targetCallsign,
       mode: prev.mode,
       totalChunks: prev.totalChunks,
       receivedChunks: received,
