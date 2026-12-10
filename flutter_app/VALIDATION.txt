@@ -1,0 +1,73 @@
+﻿MeshChat validation record - 6 December 2026 (Asia/Calcutta)
+Specification: MeshChat_Mobile_TRD_FRD_SRS.pdf, baseline v1.0, 3 December 2026.
+Source: flutter_app (new implementation; no original repository supplied).
+
+PASSED AUTOMATED CHECKS
+- flutter analyze: no issues found.
+- flutter test: 16 tests passed, including 150% text-scale navigation.
+- Native Android permission-policy tests: six passed; zero skipped/errors/failures.
+- Full Android release lint: zero errors, three non-blocking resource warnings
+  (redundant v21/v26 resource qualifiers and missing themed monochrome icon).
+- Full release assembly, library annotation extraction, R8 optimization and
+  resource shrinking passed. No lint tasks excluded or shrinking disabled.
+- Signed envelope validation; unsupported versions, expiry, hop bounds and unsafe IDs rejected.
+- AES-GCM roundtrip, changed-context rejection and ciphertext tamper rejection.
+- Encrypted repository restores stable identity, history and outbound queue.
+- Offline private text recovery, destination-specific signed receipts and duplicate suppression.
+- Three-node real WebSocket forwarding with an intermediary unable to read private bodies.
+- Unverified private messages and invalid/oversized text rejected before queueing.
+- Receiver file consent; rejection retains no payload; 150000-byte encrypted binary transfer matches exactly.
+- Invalid manifest/path/count/size and corrupted digest cannot become a verified export.
+- Forged destination receipt cannot confirm another recipient's packet.
+- Expired/full queues; public-channel duplicate suppression and offline-flush status.
+- LAN hosting cannot bypass Bluetooth-origin approval; revoking trust clears related queues.
+
+OPTIMIZED APK EMULATOR CHECK - 6 December 2026
+- Installed dist/MeshChat-evaluation.apk successfully on Android 16 x86_64 emulator-5554.
+- Forced app stop followed by cold launch: Status ok; MainActivity opened successfully.
+- Existing encrypted message history restored after reinstall and forced restart.
+- Started embedded phone relay; independent Node crypto client verified its Ed25519 identity signature.
+- New signed public message appeared in Chat at 00:49 local time.
+- Scoped release-process log inspection found no fatal AndroidRuntime or unhandled Dart exceptions,
+  and no message bodies or keys in application diagnostics during this smoke test.
+- Test relay stopped and local adb TCP forwarding removed afterward.
+- This supersedes the earlier environment-blocked emulator cold-boot recheck.
+
+BUILD REPRODUCTION AND EVIDENCE
+- scripts/build-evaluation.ps1 runs Flutter analysis/tests, native tests, full lint and optimized assembly.
+- Flutter 3.41.9 / Dart 3.11.5; JDK 17; Gradle 8.14; AGP 8.11.1; Kotlin 2.2.21.
+- Passing Android command (cached dependencies available):
+  .\gradlew.bat :app:testDebugUnitTest :app:lintRelease :app:assembleRelease -Pkotlin.incremental=false -PmeshchatOfflineEngine=true --offline
+- Optional engine-cache mode checks the exact installed SDK engine stamp before extracting only
+  libflutter.so from its official release archives; normal embedding and all Android checks remain.
+- Stalled lint downloads recovered from official Google Maven with verified sizes and published
+  checksums using scripts/cache-lint-artifacts.cjs; no lint configuration was weakened.
+- Android build log: resume-validation-fixed.log (BUILD SUCCESSFUL; 364 tasks).
+- Flutter tests: resume-flutter-tests.log.
+- Lint: build/app/reports/lint-results-release.html (also .txt and .xml).
+- Native tests: build/app/test-results/testDebugUnitTest/TEST-org.meshchat.meshchat.RadioPermissionPolicyTest.xml.
+- Source fingerprints: SOURCE_SHA256.txt.
+
+FINAL ARTIFACT
+Path: dist/MeshChat-evaluation.apk
+Size: 52022961 bytes
+SHA-256: 50739E406B53683456F0E935EA37A62B261C0DCF921BD59AA329F206A71D03FC
+APK Signature Scheme v2: VERIFIED by Android SDK apksigner.
+Signing certificate: CN=Android Debug, O=Android, C=US (development/evaluation only).
+Certificate SHA-256: 9544DCFE798523ABDA074D27D9DBA46E816B686D684AE4DE28B2CC09BA536E5B
+Manifest: org.meshchat.meshchat, version 1.0.0 (1), min API 26, target API 36, not debuggable.
+Native ABIs: arm64-v8a, armeabi-v7a, x86_64.
+
+STILL REQUIRED FOR RELEASE ACCEPTANCE
+- User confirmed no physical phones are available; available emulator/build checks are complete.
+- Two/three/five physical-phone LAN, UDP, Bluetooth, Wi-Fi Direct, permission-denial, background,
+  storage, device share-sheet and radio interoperability tests.
+- Verified physical absence of direct A-C link during multi-hop experiments.
+- Measured battery/storage use, delivery ratios, median/p95 latency, goodput and recovery rates.
+- TalkBack and wider handset/font-size compatibility matrix.
+- Independent security protocol/design review and comprehensive physical tamper/replay tests.
+  Static exchange keys currently provide neither forward secrecy nor a key-rotation handshake.
+- Production signing, project/faculty sign-off and PDF gates G1-G5 remain evidence-dependent.
+
+Foreground-only hosting/transfers; BLE is diagnostic and has no application payload service.
+The application remains an evaluation implementation, not a production emergency service.

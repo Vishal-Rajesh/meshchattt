@@ -1,0 +1,51 @@
+﻿Requirement,Implementation,Evidence_or_remaining_acceptance
+FR-01,Offline onboarding with stable signed identity,Encrypted restart test and release emulator forced-restart persistence passed; physical restart pending
+FR-02,Operation-specific native permission handling and explanations,Six native policy tests passed; Android release lint passed; physical permission denial matrix pending
+FR-03,Embedded phone relay with address display,Real socket test; two physical phones pending
+FR-04,Stop confirmation plus client disconnect and persistent queue,Automated disconnect test; physical test pending
+FR-05,Connect to discovered ws endpoint,Socket tested; UDP physical subnet test pending
+FR-06,Manual private IPv4 and port validation,Implemented; invalid endpoint test included in validation suite
+FR-07,Visible offline connecting connected host errors,Large-text UI test; physical state transitions pending
+FR-08,UDP 45454 documented request and reply,Implemented; physical broadcast isolation test pending
+FR-09,Signed heartbeat presence and stale-peer timeout,Multi-node socket test
+FR-10,Native BLE scan with name address RSSI,Physical Bluetooth hardware test pending
+FR-11,Native temporary BLE GATT connect; readiness caveat,No BLE application payload service; physical GATT test pending
+FR-12,Explicit fingerprints approve remove trust and block,Implementation; independent trust UX review pending
+FR-13,LAN Bluetooth and Wi-Fi Direct controls with separate BLE readiness,UI navigation test; physical interoperability pending
+FR-14,45-second stale peer timeout and repeatable discovery,Configurable 15-120 second discovery expiry and peer heartbeat timeout
+FR-15,Signed encrypted or explicit plaintext direct text,Real socket recipient test
+FR-16,Three public local channels,Implementation; public-channel integration test passed
+FR-17,Stable signed packet IDs and persisted duplicate cache,Duplicate delivery test
+FR-18,Hop budget 1-7 default 3,Envelope bounds test
+FR-19,Trimmed nonempty 4096-byte UTF-8 limit,Invalid text test
+FR-20,UI send mutex; retry preserves ID,Duplicate integration test
+FR-21,Separate plaintext channel and verified private policies,Encryption and unverified-contact tests
+FR-22,Encrypted persistent relay text queue,Three-node route test; physical offline-target recovery pending
+FR-23,Encrypted local offline outbound queue,Restart and reconnect tests
+FR-24,Queued relay-accepted destination-received expired failed labels,Destination ACK test; physical state review pending
+FR-25,Signed recipient-specific ACK,Socket destination test; forged ACK negative test passed
+FR-26,500 packets; 24h expiry; encrypted persistence; quota errors,Restart test; expiry/quota negative tests passed
+FR-27,Native Bluetooth RFCOMM links with bounded forwarding,Three-physical-phone absent-direct-link experiment pending
+FR-28,Seen IDs hop decrement incoming-link exclusion,Duplicate and three-node socket tests; radio logs pending
+FR-29,Explicit interruption with bounded retry/backoff,Disconnect/reconnect test; physical network changes pending
+FR-30,Manifest with file size and SHA-256,Known binary transfer test
+FR-31,Offer approval before allocating received chunks,Reject-with-no-retained-bytes test
+FR-32,64 KiB Base64 chunks with signed pacing receipts,150000-byte binary integration test
+FR-33,Size and SHA-256 check before verified state,Corrupted digest test
+FR-34,Manifest/chunk validation; transfer and storage quotas,Manifest negative tests; physical memory/storage tests pending
+FR-35,Progress cancel interrupted failed verified states,Multi-chunk test; physical cancel-mid-transfer pending
+FR-36,Native Wi-Fi Direct group negotiation with local socket files,Physical P2P compatibility test pending
+FR-37,Explicit interruption; restart new transfer without unsafe resume,No checkpoint resume; physical interruption test pending
+FR-38,Verified encrypted file export through native share sheet,Exact exported-byte service test; device share sheet pending
+FR-39,Public and prototype plaintext labels; experimental secure label,Large-text UI test
+FR-40,Signing identity plus combined-fingerprint trust and changed-key reset,Implementation; independent protocol review pending
+FR-41,X25519 HKDF AES-256-GCM signed envelopes,Tamper/context rejection tests; independent design review pending
+FR-42,Confirmed clear local history queues and files,Implementation; remote-copy caveat visible
+FR-43,Actionable operation errors; no content in diagnostics,Typed permission and Bluetooth-off handling with scan cleanup; physical storage/permission injection pending
+FR-44,Material accessible controls and consistent states,150-percent text-scale navigation test; TalkBack pending
+FR-45,No packet contents or keys in application diagnostic log,Implementation inspection and scoped optimized-release emulator log inspection passed; wider handset review pending
+G1,Build/install plus two physical phones,Full optimized build and emulator install/cold-launch/relay passed; open until two physical phones tested
+G2,Persistent queues receipts expiry backoff,Automated evidence partial; physical recovery pending
+G3,Bluetooth mesh and Wi-Fi Direct,Open until 3+ physical phones tested
+G4,Independent secure design review,Open; static-key experimental protocol has no forward secrecy
+G5,Academic evaluation and sign-off,Open; no performance measurements asserted
