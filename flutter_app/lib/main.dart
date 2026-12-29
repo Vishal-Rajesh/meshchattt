@@ -72,9 +72,12 @@ class _BootstrapState extends State<Bootstrap> {
     if (service != null) {
       return ListenableBuilder(
         listenable: service!,
-        builder: (context, _) => service!.identitySet
-            ? Home(service: service!)
-            : IdentitySetup(service: service!),
+        builder: (context, _) => ScreenTransition(
+          transitionKey: service!.identitySet,
+          child: service!.identitySet
+              ? Home(service: service!)
+              : IdentitySetup(service: service!),
+        ),
       );
     }
     return Scaffold(
@@ -572,51 +575,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                 ),
               if (busy) const LinearProgressIndicator(minHeight: 2),
               Expanded(
-                child: switch (tab) {
-                  0 => Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 18),
-                        child: SizedBox(
-                          width: double.infinity,
-                          child: SegmentedButton<bool>(
-                            segments: const [
-                              ButtonSegment(
-                                value: false,
-                                label: Text('Direct Messages'),
-                              ),
-                              ButtonSegment(
-                                value: true,
-                                label: Text('Broadcast'),
-                              ),
-                            ],
-                            showSelectedIcon: false,
-                            selected: {showBroadcast},
-                            onSelectionChanged: (value) =>
-                                setState(() => showBroadcast = value.single),
+                child: ScreenTransition(
+                  transitionKey: tab,
+                  animateOnMount: false,
+                  child: switch (tab) {
+                    0 => Column(
+                      children: [
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 18),
+                          child: SizedBox(
+                            width: double.infinity,
+                            child: SegmentedButton<bool>(
+                              segments: const [
+                                ButtonSegment(
+                                  value: false,
+                                  label: Text('Direct Messages'),
+                                ),
+                                ButtonSegment(
+                                  value: true,
+                                  label: Text('Broadcast'),
+                                ),
+                              ],
+                              showSelectedIcon: false,
+                              selected: {showBroadcast},
+                              onSelectionChanged: (value) =>
+                                  setState(() => showBroadcast = value.single),
+                            ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 12),
-                      Expanded(
-                        child: showBroadcast
-                            ? chat()
-                            : DirectMessagesPanel(
-                                service: s,
-                                onFindPeople: () => setState(
-                                  () => tab = s.peers.isEmpty ? 2 : 1,
-                                ),
-                                readCounts: readCounts,
-                                onOpen: openConversation,
-                              ),
-                      ),
-                    ],
-                  ),
-                  1 => nodes(),
-                  2 => radio(),
-                  3 => files(),
-                  _ => settings(),
-                },
+                        const SizedBox(height: 12),
+                        Expanded(
+                          child: ScreenTransition(
+                            transitionKey: showBroadcast,
+                            animateOnMount: false,
+                            child: showBroadcast
+                                ? chat()
+                                : DirectMessagesPanel(
+                                    service: s,
+                                    onFindPeople: () => setState(
+                                      () => tab = s.peers.isEmpty ? 2 : 1,
+                                    ),
+                                    readCounts: readCounts,
+                                    onOpen: openConversation,
+                                  ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    1 => nodes(),
+                    2 => radio(),
+                    3 => files(),
+                    _ => settings(),
+                  },
+                ),
               ),
             ],
           ),

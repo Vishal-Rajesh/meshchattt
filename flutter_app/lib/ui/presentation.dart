@@ -97,6 +97,87 @@ ThemeData get meshLightTheme => ThemeData(
   ),
 );
 
+/// Animates a new screen without delaying input or retaining outgoing screens.
+class ScreenTransition extends StatefulWidget {
+  final Object transitionKey;
+  final Widget child;
+  final bool animateOnMount;
+
+  const ScreenTransition({
+    super.key,
+    required this.transitionKey,
+    required this.child,
+    this.animateOnMount = true,
+  });
+
+  @override
+  State<ScreenTransition> createState() => _ScreenTransitionState();
+}
+
+class _ScreenTransitionState extends State<ScreenTransition>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  late final Animation<double> _progress;
+  late final Animation<Offset> _position;
+  bool _reduceMotion = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 260),
+      value: widget.animateOnMount ? 0 : 1,
+    );
+    _progress = _controller.drive(CurveTween(curve: Curves.easeOutCubic));
+    _position = Tween(
+      begin: const Offset(0, .02),
+      end: Offset.zero,
+    ).animate(_progress);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _reduceMotion = MediaQuery.disableAnimationsOf(context);
+    if (_reduceMotion) {
+      _controller.value = 1;
+    } else {
+      _controller.forward();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant ScreenTransition oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.transitionKey != widget.transitionKey) {
+      if (_reduceMotion) {
+        _controller.value = 1;
+      } else {
+        _controller.forward(from: 0);
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+    opacity: _progress,
+    child: SlideTransition(
+      position: _position,
+      child: KeyedSubtree(
+        key: ValueKey(widget.transitionKey),
+        child: widget.child,
+      ),
+    ),
+  );
+}
+
 class AccentIcon extends StatelessWidget {
   final IconData icon;
   final double size;

@@ -44,7 +44,9 @@ identity and history. There is currently no identity backup/restore feature.
 The light theme uses a white background, dark readable text, soft neutral surfaces
 and solid green accents. There are no gradients, ambient glows or glass effects.
 The five-tab structure is retained. User-facing tabs are
-Chat, Nearby, Connect, Files and Settings. First launch opens a name-entry
+Chat, Nearby, Connect, Files and Settings. App entry and tab changes use short
+fade-and-slide transitions without artificial loading delays. Transitions
+respect the device's reduced-motion setting. First launch opens a name-entry
 screen with a user-icon avatar and live name preview. Once saved, later launches
 open the inbox directly without asking for a name again. Names can still be
 changed through Settings; saved identity and history are retained.
