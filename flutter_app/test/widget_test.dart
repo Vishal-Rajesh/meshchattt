@@ -3,6 +3,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:meshchat/main.dart';
+import 'package:meshchat/ui/presentation.dart' show meshLightTheme;
 import 'package:meshchat/core/mesh_service.dart';
 import 'package:meshchat/core/repository.dart';
 
@@ -19,7 +20,7 @@ void main() {
     });
     await tester.pumpWidget(
       MaterialApp(
-        theme: ThemeData.dark(useMaterial3: true),
+        theme: meshLightTheme,
         builder: (context, child) => MediaQuery(
           data: MediaQuery.of(
             context,
@@ -30,7 +31,7 @@ void main() {
       ),
     );
     await tester.pump();
-    expect(find.text('Stay close. Stay connected.'), findsOneWidget);
+    expect(find.text('Your first hello starts here'), findsOneWidget);
     for (final label in ['Nearby', 'Connect', 'Files', 'Settings', 'Chat']) {
       await tester.tap(find.text(label));
       await tester.pumpAndSettle();

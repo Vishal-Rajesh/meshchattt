@@ -375,6 +375,7 @@ class MeshService extends ChangeNotifier {
           'id': p['id'],
           'peer': p['from'],
           'sender': p['name'],
+          'time': p['created'],
           'incoming': true,
           'secure': p['data']['sealed'] == true,
           'status': 'Awaiting your approval',
@@ -593,7 +594,12 @@ class MeshService extends ChangeNotifier {
     }
   }
 
-  Future<void> offerFile(String to, String name, Uint8List bytes) async {
+  Future<void> offerFile(
+    String to,
+    String name,
+    Uint8List bytes, {
+    int? voiceDurationMs,
+  }) async {
     if (!connected || channels.contains(to)) {
       throw const FormatException('Files require a connected direct recipient');
     }
@@ -601,6 +607,10 @@ class MeshService extends ChangeNotifier {
       throw const FormatException('Only two outgoing files at a time');
     }
     final data = {
+      if (voiceDurationMs != null) ...{
+        'kind': 'voice',
+        'durationMs': voiceDurationMs,
+      },
       'name': name,
       'size': bytes.length,
       'hash': digest(bytes),
@@ -613,12 +623,17 @@ class MeshService extends ChangeNotifier {
       ...data,
       'id': p['id'],
       'peer': to,
+      'time': p['created'],
       'incoming': false,
       'secure': secureDm,
       'status': 'Awaiting approval',
       'progress': 0.0,
       'expires': p['expires'],
     };
+    if (voiceDurationMs != null) {
+      // Preserve the sender's note for playback after delivery or process death.
+      await storeAttachment(transfers[p['id']]!, bytes);
+    }
     await persist();
     await broadcast(p);
     notifyListeners();
@@ -738,16 +753,7 @@ class MeshService extends ChangeNotifier {
       );
       return;
     }
-    // Store received files encrypted; plaintext exists only during an explicit export.
-    final file = File('${repository.directory.path}/${t['id']}.verified');
-    final encrypted = await identity.seal(
-      {'bytes': base64Encode(bytes)},
-      identity.exchangeKey,
-      identity.id,
-      'stored-file',
-    );
-    await file.writeAsString(jsonEncode(encrypted), flush: true);
-    t['path'] = file.path;
+    await storeAttachment(t, bytes);
     t['status'] = 'Verified';
     t['progress'] = 1.0;
     await broadcast(
@@ -758,9 +764,23 @@ class MeshService extends ChangeNotifier {
     );
   }
 
+  Future<void> storeAttachment(Json t, Uint8List bytes) async {
+    // Store attachments encrypted; playback uses disposable private cache.
+    final file = File('${repository.directory.path}/${t['id']}.verified');
+    final encrypted = await identity.seal(
+      {'bytes': base64Encode(bytes)},
+      identity.exchangeKey,
+      identity.id,
+      'stored-file',
+    );
+    await file.writeAsString(jsonEncode(encrypted), flush: true);
+    t['path'] = file.path;
+  }
+
   Future<Uint8List> exportFile(String id) async {
     final t = transfers[id]!;
-    if (t['status'] != 'Verified' || t['path'] == null) {
+    final ownVoice = t['incoming'] == false && t['kind'] == 'voice';
+    if ((!ownVoice && t['status'] != 'Verified') || t['path'] == null) {
       throw const FormatException(
         'Only verified received files can be exported',
       );

@@ -2,13 +2,12 @@ import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'core/mesh_service.dart';
 import 'core/protocol.dart';
 import 'core/repository.dart';
-import 'ui/demo_store.dart';
+import 'ui/chat_models.dart';
 import 'ui/direct_messages.dart';
 import 'ui/file_sharing.dart';
 import 'ui/presentation.dart';
@@ -27,34 +26,7 @@ class MeshApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'MeshChat',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      brightness: Brightness.dark,
-      useMaterial3: true,
-      scaffoldBackgroundColor: ink,
-      colorScheme: const ColorScheme.dark(
-        primary: mint,
-        secondary: Color(0xffb8a8f9),
-        surface: panel,
-      ),
-      appBarTheme: const AppBarTheme(backgroundColor: ink, centerTitle: false),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: panel,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide.none,
-        ),
-      ),
-      cardTheme: CardThemeData(
-        color: panel,
-        margin: const EdgeInsets.only(bottom: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      ),
-      navigationBarTheme: const NavigationBarThemeData(
-        backgroundColor: ink,
-        indicatorColor: Color(0xff304d45),
-      ),
-    ),
+    theme: meshLightTheme,
     home: const Bootstrap(),
   );
 }
@@ -68,8 +40,6 @@ class Bootstrap extends StatefulWidget {
 class _BootstrapState extends State<Bootstrap> {
   MeshService? service;
   String? failure;
-  // UI-only launch gate. Saved identity, history and services are not reset.
-  bool enteredProfile = false;
   @override
   void initState() {
     super.initState();
@@ -102,12 +72,9 @@ class _BootstrapState extends State<Bootstrap> {
     if (service != null) {
       return ListenableBuilder(
         listenable: service!,
-        builder: (context, _) => enteredProfile
+        builder: (context, _) => service!.identitySet
             ? Home(service: service!)
-            : IdentitySetup(
-                service: service!,
-                onComplete: () => setState(() => enteredProfile = true),
-              ),
+            : IdentitySetup(service: service!),
       );
     }
     return Scaffold(
@@ -135,6 +102,29 @@ class _IdentitySetupState extends State<IdentitySetup> {
   final name = TextEditingController();
   bool saving = false;
   String? error;
+
+  Future<void> save() async {
+    if (saving) return;
+    setState(() {
+      saving = true;
+      error = null;
+    });
+    try {
+      await widget.service.settings(name: name.text);
+      if (mounted) widget.onComplete?.call();
+    } catch (e) {
+      if (mounted) {
+        setState(
+          () => error = e is FormatException
+              ? e.message.toString()
+              : 'Could not save your name. Please try again.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   @override
   void dispose() {
     name.dispose();
@@ -148,12 +138,20 @@ class _IdentitySetupState extends State<IdentitySetup> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460),
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(32),
+            padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 36),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Icon(Icons.hub_outlined, size: 70, color: mint),
-                const SizedBox(height: 36),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: accentSurface,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: mint.withValues(alpha: .18)),
+                  ),
+                  child: const Icon(Icons.hub_outlined, size: 36, color: mint),
+                ),
+                const SizedBox(height: 30),
                 const Text(
                   'WELCOME TO MESHCHAT',
                   style: TextStyle(
@@ -165,34 +163,43 @@ class _IdentitySetupState extends State<IdentitySetup> {
                 ),
                 const SizedBox(height: 12),
                 const Text(
-                  'Closer together.',
+                  'Good conversations.\nCloser to you.',
                   style: TextStyle(
-                    fontSize: 38,
+                    fontSize: 34,
                     fontWeight: FontWeight.bold,
-                    letterSpacing: -1.5,
+                    letterSpacing: -1.2,
+                    height: 1.15,
                   ),
                 ),
                 const SizedBox(height: 14),
                 const Text(
-                  'Chat and share files with people nearby. Choose a name to get started.',
+                  'A local space for messages, voice notes and files. Start with the name people will know you by.',
                   style: TextStyle(color: muted, height: 1.6),
                 ),
                 const SizedBox(height: 32),
                 ValueListenableBuilder(
                   valueListenable: name,
-                  builder: (_, value, _) => Row(
-                    children: [
-                      ProfileAvatar(name: value.text, radius: 30),
-                      const SizedBox(width: 14),
-                      Expanded(
-                        child: Text(
-                          value.text.trim().isEmpty
-                              ? 'Your profile'
-                              : value.text.trim(),
-                          style: const TextStyle(fontWeight: FontWeight.w600),
+                  builder: (_, value, _) => Container(
+                    padding: const EdgeInsets.all(18),
+                    decoration: BoxDecoration(
+                      color: accentSurface,
+                      borderRadius: BorderRadius.circular(22),
+                      border: Border.all(color: line),
+                    ),
+                    child: Row(
+                      children: [
+                        ProfileAvatar(name: value.text, radius: 30),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Text(
+                            value.text.trim().isEmpty
+                                ? 'Your nearby profile'
+                                : value.text.trim(),
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -201,9 +208,12 @@ class _IdentitySetupState extends State<IdentitySetup> {
                   maxLength: 32,
                   enabled: !saving,
                   textCapitalization: TextCapitalization.words,
+                  textInputAction: TextInputAction.done,
+                  onSubmitted: (_) => save(),
                   decoration: InputDecoration(
                     labelText: 'Your display name',
-                    hintText: 'How should nearby people see you?',
+                    hintText: 'e.g. Alex',
+                    prefixIcon: const Icon(Icons.person_outline_rounded),
                     errorText: error,
                   ),
                 ),
@@ -211,27 +221,7 @@ class _IdentitySetupState extends State<IdentitySetup> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton(
-                    onPressed: saving
-                        ? null
-                        : () async {
-                            setState(() {
-                              saving = true;
-                              error = null;
-                            });
-                            try {
-                              await widget.service.settings(name: name.text);
-                              if (mounted) widget.onComplete?.call();
-                            } catch (e) {
-                              if (mounted) {
-                                setState(() {
-                                  saving = false;
-                                  error = e is FormatException
-                                      ? e.message.toString()
-                                      : 'Could not save identity. Free storage and retry.';
-                                });
-                              }
-                            }
-                          },
+                    onPressed: saving ? null : save,
                     child: Padding(
                       padding: const EdgeInsets.all(15),
                       child: Text(saving ? 'Saving…' : 'Continue to MeshChat'),
@@ -263,7 +253,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   MeshService get s => widget.service;
   int tab = 0;
   bool showBroadcast = false;
-  final demo = DemoStore();
   final readCounts = <String, int>{};
   String target = '#LongFast';
   bool busy = false, scanning = false;
@@ -279,7 +268,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     s.addListener(changed);
-    demo.addListener(changed);
     unawaited(loadAddresses());
   }
 
@@ -310,8 +298,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     s.removeListener(changed);
-    demo.removeListener(changed);
-    demo.dispose();
     discoveryExpiry?.cancel();
     composer.dispose();
     ip.dispose();
@@ -446,47 +432,43 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       );
 
   Future<void> openConversation(ChatContact contact) async {
-    if (contact.demo) {
-      demo.markRead(contact.id);
-    } else {
-      readCounts[contact.id] = directHistory(
-        s,
-        contact.id,
-      ).where((m) => m['from'] != s.identity.id).length;
-    }
+    readCounts[contact.id] = directHistory(
+      s,
+      contact.id,
+    ).where((m) => m['from'] != s.identity.id).length;
     await Navigator.push(
       context,
       MaterialPageRoute<void>(
         builder: (_) => ConversationScreen(
           contact: contact,
           service: s,
-          demo: demo,
           onShowFiles: () => setState(() => tab = 3),
         ),
       ),
     );
     if (!mounted) return;
-    if (!contact.demo) {
-      readCounts[contact.id] = directHistory(
-        s,
-        contact.id,
-      ).where((m) => m['from'] != s.identity.id).length;
-    }
+    readCounts[contact.id] = directHistory(
+      s,
+      contact.id,
+    ).where((m) => m['from'] != s.identity.id).length;
     setState(() {});
   }
 
-  Future<void> shareFile() async {
+  Future<void> shareFile({bool fromBroadcast = false}) async {
     final sent = await Navigator.push<bool>(
       context,
       MaterialPageRoute(
         builder: (_) => ShareFileScreen(
-          contacts: [...nearbyContacts(s), ...demo.contacts],
+          contacts: nearbyContacts(s)
+              .where((c) => c.online && s.peers[c.id]?['blocked'] != true)
+              .toList(),
+          fromBroadcast: fromBroadcast,
+          onConnect: () {
+            Navigator.pop(context);
+            setState(() => tab = 2);
+          },
           onSend: (contact, file) async {
-            if (contact.demo) {
-              demo.attach(contact.id, file);
-            } else {
-              await s.offerFile(contact.id, file.name, await file.read());
-            }
+            await s.offerFile(contact.id, file.name, await file.read());
           },
         ),
       ),
@@ -507,7 +489,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           Container(
             padding: const EdgeInsets.all(8),
             decoration: BoxDecoration(
-              color: mint.withValues(alpha: .15),
+              color: accentSurface,
+              border: Border.all(color: mint.withValues(alpha: .16)),
               borderRadius: BorderRadius.circular(12),
             ),
             child: const Icon(Icons.hub_outlined, color: mint),
@@ -549,7 +532,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  border: Border.all(color: Colors.white10),
+                  color: accentSurface,
+                  border: Border.all(color: line),
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Row(
@@ -557,7 +541,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                     Icon(
                       Icons.circle,
                       size: 7,
-                      color: s.connected || s.hosting ? mint : Colors.amber,
+                      color: s.connected || s.hosting ? mint : warning,
                     ),
                     const SizedBox(width: 9),
                     Expanded(
@@ -619,7 +603,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                             ? chat()
                             : DirectMessagesPanel(
                                 service: s,
-                                demo: demo,
+                                onFindPeople: () => setState(
+                                  () => tab = s.peers.isEmpty ? 2 : 1,
+                                ),
                                 readCounts: readCounts,
                                 onOpen: openConversation,
                               ),
@@ -643,241 +629,190 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       destinations: const [
         NavigationDestination(
           icon: Icon(Icons.chat_bubble_outline),
-          selectedIcon: Icon(Icons.chat_bubble),
+          selectedIcon: AccentIcon(Icons.chat_bubble),
           label: 'Chat',
         ),
         NavigationDestination(
           icon: Icon(Icons.people_outline),
+          selectedIcon: AccentIcon(Icons.people),
           label: 'Nearby',
         ),
         NavigationDestination(
           icon: Icon(Icons.wifi_tethering),
+          selectedIcon: AccentIcon(Icons.wifi_tethering),
           label: 'Connect',
         ),
         NavigationDestination(
           icon: Icon(Icons.folder_outlined),
+          selectedIcon: AccentIcon(Icons.folder),
           label: 'Files',
         ),
-        NavigationDestination(icon: Icon(Icons.tune), label: 'Settings'),
+        NavigationDestination(
+          icon: Icon(Icons.tune),
+          selectedIcon: AccentIcon(Icons.tune),
+          label: 'Settings',
+        ),
       ],
     ),
   );
+  String channelName(String id) => switch (id) {
+    '#LongFast' => 'Everyone nearby',
+    '#FieldOps' => 'Group updates',
+    _ => 'Urgent updates',
+  };
+
   Widget chat() {
-    final visible = s.messages
-        .where(
-          (m) => channels.contains(target)
-              ? m['to'] == target
-              : (m['from'] == target && m['to'] == s.identity.id) ||
-                    (m['from'] == s.identity.id && m['to'] == target),
-        )
-        .toList();
+    final visible = s.messages.where((m) => m['to'] == target).toList();
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+        Expanded(
+          child: ListView(
+            controller: scroll,
+            padding: const EdgeInsets.fromLTRB(18, 12, 18, 16),
             children: [
-              const ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: Icon(Icons.campaign_outlined, color: mint),
-                title: Text(
-                  'Broadcast',
-                  style: TextStyle(fontWeight: FontWeight.w600),
+              DropdownButtonFormField<String>(
+                initialValue: target,
+                key: ValueKey(target),
+                isExpanded: true,
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.campaign_outlined),
+                  labelText: 'Broadcast channel',
+                  contentPadding: EdgeInsets.all(14),
                 ),
-                subtitle: Text('Send a message to everyone nearby.'),
-              ),
-              ExpansionTile(
-                tilePadding: EdgeInsets.zero,
-                title: Text(
-                  target == '#LongFast'
-                      ? 'Everyone nearby'
-                      : target == '#FieldOps'
-                      ? 'Group updates'
-                      : 'Urgent updates',
-                  style: const TextStyle(color: mint, fontSize: 13),
-                ),
-                subtitle: const Text(
-                  'Tap to change channel',
-                  style: TextStyle(fontSize: 11),
-                ),
-                children: [
-                  DropdownButtonFormField<String>(
-                    initialValue: target,
-                    key: ValueKey(target),
-                    isExpanded: true,
-                    decoration: const InputDecoration(
-                      prefixIcon: Icon(Icons.forum_outlined),
-                      contentPadding: EdgeInsets.all(14),
-                    ),
-                    items: [
-                      ...channels.map(
-                        (c) => DropdownMenuItem(
-                          value: c,
-                          child: Text(
-                            c == '#LongFast'
-                                ? 'Everyone nearby'
-                                : c == '#FieldOps'
-                                ? 'Group updates'
-                                : 'Urgent updates',
-                          ),
-                        ),
+                items: channels
+                    .map(
+                      (id) => DropdownMenuItem(
+                        value: id,
+                        child: Text(channelName(id)),
                       ),
-                    ],
-                    onChanged: (v) {
-                      if (v == null) return;
-                      setState(() => target = v);
-                    },
+                    )
+                    .toList(),
+                onChanged: (value) {
+                  if (value != null) setState(() => target = value);
+                },
+              ),
+              const SizedBox(height: 14),
+              const Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.public_outlined, size: 14, color: muted),
+                  SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      'Public channel · visible to people on this network.',
+                      style: TextStyle(color: muted, fontSize: 11, height: 1.5),
+                    ),
                   ),
                 ],
               ),
+              const SizedBox(height: 18),
+              if (visible.isEmpty)
+                const UiEmptyState(
+                  icon: Icons.forum_outlined,
+                  title: 'Start a conversation nearby',
+                  description:
+                      'Send a hello or an update to everyone\non this channel. Your messages appear here.',
+                ),
+              for (final message in visible)
+                Align(
+                  alignment: message['from'] == s.identity.id
+                      ? Alignment.centerRight
+                      : Alignment.centerLeft,
+                  child: Container(
+                    constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * .82,
+                    ),
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: message['from'] == s.identity.id
+                          ? accentSurface
+                          : panel,
+                      border: Border.all(color: line),
+                      borderRadius: BorderRadius.circular(18),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (message['from'] != s.identity.id) ...[
+                          Text(
+                            displayName(message['name']),
+                            style: const TextStyle(
+                              color: mint,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 12,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                        ],
+                        SelectableText(
+                          message['body'],
+                          style: const TextStyle(height: 1.45),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          '${clockLabel(DateTime.fromMillisecondsSinceEpoch(message['time']))} · ${message['status']}',
+                          style: const TextStyle(color: muted, fontSize: 10),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 4),
-          child: Row(
-            children: [
-              Icon(
-                channels.contains(target) || !s.secureDm
-                    ? Icons.lock_open_outlined
-                    : Icons.lock_outline,
-                size: 13,
-                color: muted,
-              ),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text(
-                  'Broadcast messages are public. Avoid sharing private information.',
-                  style: const TextStyle(color: muted, fontSize: 11),
+          padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
+          child: ValueListenableBuilder(
+            valueListenable: composer,
+            builder: (_, value, _) => Row(
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                IconButton(
+                  tooltip: 'Share a file',
+                  onPressed: busy ? null : () => shareFile(fromBroadcast: true),
+                  icon: const Icon(Icons.attach_file),
                 ),
-              ),
-            ],
-          ),
-        ),
-        Expanded(
-          child: visible.isEmpty
-              ? SingleChildScrollView(
-                  child: empty(
-                    Icons.forum_outlined,
-                    'Stay close. Stay connected.',
-                    'Say hello to everyone nearby.\nYour messages will appear here.',
-                  ),
-                )
-              : ListView.builder(
-                  controller: scroll,
-                  padding: const EdgeInsets.all(18),
-                  itemCount: visible.length,
-                  itemBuilder: (c, i) {
-                    final m = visible[i];
-                    final mine = m['from'] == s.identity.id;
-                    final time = DateTime.fromMillisecondsSinceEpoch(m['time']);
-                    return Align(
-                      alignment: mine
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      child: Container(
-                        constraints: const BoxConstraints(maxWidth: 340),
-                        margin: const EdgeInsets.only(bottom: 12),
-                        padding: const EdgeInsets.all(14),
-                        decoration: BoxDecoration(
-                          color: mine ? const Color(0xff24483d) : panel,
-                          borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            if (!mine)
-                              Text(
-                                displayName(m['name']),
-                                style: const TextStyle(
-                                  color: mint,
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                            const SizedBox(height: 3),
-                            SelectableText(
-                              m['body'],
-                              style: const TextStyle(height: 1.45),
-                            ),
-                            const SizedBox(height: 8),
-                            Text(
-                              '${time.hour.toString().padLeft(2, '0')}:${time.minute.toString().padLeft(2, '0')}  ·  ${m['status']}',
-                              style: const TextStyle(
-                                color: muted,
-                                fontSize: 10,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  },
-                ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              IconButton(
-                tooltip: 'Offer a file to this recipient',
-                onPressed: busy || channels.contains(target)
-                    ? null
-                    : () => run(attach),
-                icon: const Icon(Icons.attach_file),
-              ),
-              Expanded(
-                child: TextField(
-                  controller: composer,
-                  minLines: 1,
-                  maxLines: 5,
-                  maxLength: 4096,
-                  decoration: const InputDecoration(
-                    hintText: 'Write a message…',
-                    counterText: '',
-                    contentPadding: EdgeInsets.all(16),
+                Expanded(
+                  child: TextField(
+                    controller: composer,
+                    minLines: 1,
+                    maxLines: 4,
+                    maxLength: 4096,
+                    textCapitalization: TextCapitalization.sentences,
+                    decoration: const InputDecoration(
+                      hintText: 'Write a message…',
+                      counterText: '',
+                      contentPadding: EdgeInsets.all(14),
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(width: 8),
-              IconButton.filled(
-                tooltip: 'Send message',
-                onPressed: busy
-                    ? null
-                    : () => run(() async {
-                        final text = composer.text;
-                        await s.sendText(target, text);
-                        composer.clear();
-                        WidgetsBinding.instance.addPostFrameCallback((_) {
-                          if (scroll.hasClients) {
-                            scroll.animateTo(
-                              scroll.position.maxScrollExtent,
-                              duration: const Duration(milliseconds: 200),
-                              curve: Curves.easeOut,
-                            );
-                          }
-                        });
-                      }),
-                icon: const Icon(Icons.arrow_upward),
-              ),
-            ],
+                const SizedBox(width: 8),
+                PrimaryIconButton(
+                  tooltip: 'Send message',
+                  icon: Icons.arrow_upward_rounded,
+                  onPressed: busy || value.text.trim().isEmpty
+                      ? null
+                      : () => run(() async {
+                          await s.sendText(target, composer.text);
+                          composer.clear();
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (scroll.hasClients) {
+                              scroll.animateTo(
+                                scroll.position.maxScrollExtent,
+                                duration: const Duration(milliseconds: 200),
+                                curve: Curves.easeOut,
+                              );
+                            }
+                          });
+                        }),
+                ),
+              ],
+            ),
           ),
         ),
       ],
     );
-  }
-
-  Future<void> attach() async {
-    final picked = await FilePicker.platform.pickFiles(withData: false);
-    if (picked == null) return;
-    final f = picked.files.single;
-    if (f.size > maxFile || f.path == null) {
-      throw const FormatException('Select a readable file up to 10 MiB');
-    }
-    await s.offerFile(target, f.name, await File(f.path!).readAsBytes());
-    setState(() => tab = 3);
   }
 
   Widget nodes() => ListView(
@@ -888,58 +823,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'People nearby',
         'Find people to chat with or share a file. Use Connect to find nearby devices.',
       ),
-      box(
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                ProfileAvatar(name: s.identity.name),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    '${s.identity.name} · you',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                ),
-                tag('YOU'),
-              ],
-            ),
-            const SizedBox(height: 14),
-            ExpansionTile(
-              tilePadding: EdgeInsets.zero,
-              title: const Text(
-                'Device details',
-                style: TextStyle(fontSize: 13, color: muted),
-              ),
-              children: [
-                SelectableText(
-                  s.identity.id,
-                  style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
-                ),
-              ],
-            ),
-          ],
-        ),
-      ),
-      ...demo.contacts.map(
-        (contact) => box(
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: ProfileAvatar(name: contact.name, online: contact.online),
-            title: Text(contact.name),
-            subtitle: Text(contact.online ? 'Online' : 'Offline'),
-            trailing: const Icon(Icons.chat_bubble_outline),
-            onTap: () => openConversation(contact),
-          ),
-        ),
-      ),
-      if (s.peers.isEmpty && demo.contacts.isEmpty)
+      if (s.peers.isEmpty) ...[
         empty(
           Icons.radar,
           'Your network starts here',
-          'Open Connect to find people nearby.',
+          'Connect with someone nearby to start a conversation.',
         ),
+        FilledButton.icon(
+          onPressed: () => setState(() => tab = 2),
+          icon: const Icon(Icons.radar),
+          label: const Text('Find people nearby'),
+        ),
+      ],
       ...s.peers.values.map(
         (p) => box(
           Column(
@@ -947,10 +842,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             children: [
               Row(
                 children: [
-                  CircleAvatar(
-                    child: Text(
-                      (p['name'] as String).substring(0, 1).toUpperCase(),
-                    ),
+                  ProfileAvatar(
+                    name: displayName(p['name']),
+                    online: p['online'] == true,
                   ),
                   const SizedBox(width: 12),
                   Expanded(
@@ -958,7 +852,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          p['name'],
+                          displayName(p['name']),
                           style: const TextStyle(fontWeight: FontWeight.bold),
                         ),
                         Text(
@@ -974,7 +868,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
                         : p['trusted'] == true
                         ? 'VERIFIED'
                         : 'UNVERIFIED',
-                    p['trusted'] == true ? mint : Colors.amber,
+                    p['trusted'] == true ? mint : warning,
                   ),
                 ],
               ),
@@ -1321,12 +1215,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         label: const Text('Share a file'),
       ),
       const SizedBox(height: 24),
-      const Text(
-        'Recent transfers',
-        style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
-      ),
+      if (s.transfers.isNotEmpty)
+        const Text(
+          'Recent transfers',
+          style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600),
+        ),
       const SizedBox(height: 12),
-      if (s.transfers.isEmpty && demo.transfers.isEmpty)
+      if (s.transfers.isEmpty)
         empty(
           Icons.folder_copy_outlined,
           'No files shared yet',
@@ -1439,7 +1334,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ),
         ),
       ),
-      if (demo.transfers.isNotEmpty) DemoTransfersSection(store: demo),
     ],
   );
   Widget settings() => ListView(
@@ -1554,7 +1448,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             SizedBox(height: 10),
             Text(
               'Urgent updates is a chat channel, not an emergency service.',
-              style: TextStyle(color: Colors.amber, fontSize: 12),
+              style: TextStyle(color: warning, fontSize: 12),
             ),
           ],
         ),

@@ -22,6 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class MainActivity: FlutterActivity() {
+    private val voice by lazy { VoiceAudio(this) }
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newCachedThreadPool()
     private var sink: EventChannel.EventSink? = null
@@ -63,6 +64,9 @@ class MainActivity: FlutterActivity() {
     private fun emit(e: Map<String, Any?>) { main.post { sink?.success(e) } }
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
+        // Discard only audio scratch files left by a previously killed process.
+        cacheDir.listFiles()?.filter { it.name.startsWith("voice-record-") || it.name.startsWith("voice-play-") }?.forEach { it.delete() }
+        MethodChannel(engine.dartExecutor.binaryMessenger, "meshchat/voice").setMethodCallHandler(voice::handle)
         channel = try { p2p?.initialize(this, Looper.getMainLooper(), null) } catch (_: Exception) { null }
         val filter = IntentFilter().apply { addAction(WifiP2pManager.WIFI_P2P_PEERS_CHANGED_ACTION); addAction(WifiP2pManager.WIFI_P2P_CONNECTION_CHANGED_ACTION) }
         if (Build.VERSION.SDK_INT >= 33) registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(receiver, filter)
@@ -133,6 +137,7 @@ class MainActivity: FlutterActivity() {
     }
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, permissions, grants)
+        if (code == 405) { voice.permissionResult(grants); return }
         if (code != 404) return
         val result = permissionResult; val operation = pendingOperation; permissionResult = null; pendingOperation = null
         if (grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) {
@@ -181,6 +186,7 @@ class MainActivity: FlutterActivity() {
         channel?.let { ch -> try { p2p?.removeGroup(ch, null) } catch (_: Exception) {} }
         if (multicast?.isHeld == true) multicast?.release(); multicast = null
     }
-    override fun onDestroy() { stopRadios(); try { unregisterReceiver(receiver) } catch (_: Exception) {}; super.onDestroy() }
+    override fun onStop() { voice.release(); super.onStop() }
+    override fun onDestroy() { voice.release(); stopRadios(); try { unregisterReceiver(receiver) } catch (_: Exception) {}; super.onDestroy() }
 }
 

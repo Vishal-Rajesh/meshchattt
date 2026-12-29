@@ -1,0 +1,983 @@
+MAJOR PROJECT / ANDROID MOBILE APPLICATION
+MeshChat
+Integrated requirements document
+Offline smartphone messaging and file sharing
+TRD Technical Requirements Document
+FRD Functional Requirements Document
+SRS Software Requirements Specification
+PROJECT TEAM
+Vishal R
+Harikrishnan B
+Vishnu Prasad
+Akhil Sunil
+Goutham Sankar
+Version 1.0 | 3 December 2026 | Draft for project review
+Mobile scope only | Current prototype + proposed target system
+
+-- 1 of 28 --
+
+MESHCHAT / DOCUMENT CONTROL
+Document control
+Purpose, scope and how to interpret the requirements.
+Document identity
+Field Value
+Title MeshChat Mobile Application - TRD, FRD and SRS
+Version / date 1.0 / 3 December 2026
+Status Draft baseline; not an approved release specification
+Audience Project team, faculty guide, reviewers, developers and testers
+Scope Flutter Android application only; excludes web backend and React simulator from
+delivery
+Ownership Project team; approvals and sign-off pending
+Requirement status and evidence
+Tag Meaning
+I Reported implemented in supplied technical guides; not independently executed here.
+P Partially implemented; additional development needed.
+T Target requirement; proposed, not confirmed implemented.
+V Verification / acceptance activity; no result asserted.
+All statements marked “shall” specify desired behavior. An I tag records reported existing functionality;
+it does not mean the full acceptance test passed. Numeric targets marked provisional require team
+approval. The source repository, exact commit, build artifacts and test logs were not supplied for this
+document.
+Security warning: the current local WebSocket prototype reportedly transmits plaintext. Do not present it as end-to-end
+encrypted, or as a production-ready emergency service.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 02
+
+-- 2 of 28 --
+
+MESHCHAT / DOCUMENT CONTROL
+Contents and reading map
+Page Section / content
+2 Document control and evidence status
+3 Contents and reading map
+4 SRS - purpose, scope and objectives
+5 SRS - users, environment and constraints
+6 SRS - operating modes and boundaries
+7 FRD - onboarding, permissions and connection
+8 FRD - discovery and peer management
+9 FRD - messaging and channel behavior
+10 FRD - delivery, queues and recovery
+11 FRD - file exchange and consent
+12 FRD - privacy, safety and interface behavior
+13 FRD - use cases and exceptions
+14 TRD - mobile architecture and components
+15 TRD - technologies, APIs and dependencies
+16 TRD - discovery, network and protocol
+17 TRD - data contracts and validation
+18 TRD - routing and reliability
+19 TRD - file transfer pipeline
+20 TRD - security architecture
+21 TRD - storage and lifecycle
+22 TRD - build, deployment and operations
+23 SRS - nonfunctional requirements
+24 SRS - verification and test cases
+25 SRS - experimental evaluation
+26 SRS - traceability and release gates
+27 SRS - risks, decisions and roadmap
+28 References, glossary and sign-off
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 03
+
+-- 3 of 28 --
+
+MESHCHAT / SRS / 01
+Purpose and project scope
+Problem statement
+Conventional messaging services generally depend on remote servers and internet access. MeshChat
+investigates how ordinary Android smartphones can exchange text and files using local wireless
+connectivity when internet or cellular data is unavailable. The project builds on existing offline
+communication research; it does not claim to invent mesh networking or offline messaging.
+Objectives
+• Enable nearby users to discover participating devices or a local phone relay and exchange text
+without an internet-based server.
+• Provide local file transfer with integrity verification and clear transfer feedback.
+• Develop controlled multi-hop text forwarding and expiry-bounded store-and-forward as target
+capabilities.
+• Introduce authenticated private communication, receiver consent, and persistent queues in the
+target system.
+• Evaluate delivery ratio, latency, file goodput, recovery, resource use and Android device
+compatibility under documented conditions.
+Scope definition
+Included Excluded
+Android Flutter app; hotspot or shared LAN;
+phone-hosted relay; text and file transfer.
+React web UI, Node/Express backend, browser
+simulation and cloud accounts.
+Planned Bluetooth peer relaying, Wi-Fi Direct,
+authenticated encryption and bounded persistence.
+Voice/video calls, internet gateways, guaranteed
+long-distance coverage and production emergency
+dispatch.
+Optional BLE radio scanning and pairing as
+documented.
+External LoRa hardware transport as a required
+deliverable; multi-hop file distribution as an initial
+requirement.
+Success is demonstrated by reproducible acceptance tests, not by stated radio range, theoretical speeds or assumptions of
+security. [R1, R2]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 04
+
+-- 4 of 28 --
+
+MESHCHAT / SRS / 02
+Users and operating environment
+Actors and stakeholder needs
+Actor Role and expectations
+Sender Compose text, select a recipient or channel, attach files and understand delivery
+state.
+Recipient Receive messages, approve target file offers, verify and access complete files.
+Phone relay host Start/stop local relay service, accept local peers, route messages and manage
+temporary queues.
+Target relay peer Participate in approved bounded forwarding; not automatically trusted to read
+private content.
+Developer / tester Build and install the application, diagnose failures and collect repeatable evidence.
+Faculty / reviewer Review design, trace requirements and evaluate measured project results.
+Operating assumptions
+• Android phones with compatible Wi-Fi and Bluetooth radios; no root access required by the target
+design. The minimum Android API and device matrix remain to be selected.
+• Local hotspot or common LAN with peer-to-peer reachability for the current prototype; a hotspot
+may remain active without upstream internet, subject to device support.
+• Required OS permissions must be granted by the user. Radio behavior, power management and
+background execution vary by handset.
+• Internet may be required to download build dependencies; runtime offline features must not require
+internet.
+Constraints
+Physical range, storage, memory and battery are finite. A disconnected destination cannot be
+guaranteed eventual delivery. Emulator tests are useful for UI and logic, but physical Android devices
+are necessary for wireless interoperability and real relay experiments.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 05
+
+-- 5 of 28 --
+
+MESHCHAT / SRS / 03
+Modes and system boundaries
+Mode Status Behavior / limitations
+Hotspot / LAN relay I Phone hosts LocalRelayServer; clients use WebSocket over local Wi-Fi.
+Star topology; host is a single point of failure.
+BLE scan / radio pair P Scans and connects to compatible BLE devices; complete
+application-payload transport not reported implemented.
+Bluetooth multi-hop
+text
+T Approved phone peers relay bounded messages using packet IDs, hop
+budgets and expiry.
+Wi-Fi Direct file
+transfer
+T Negotiate direct local P2P connection; send files with consent and
+verification.
+Persistent delivery T Store bounded queues across app restarts and apply expiry rules.
+Private secure session T Authenticate peer identity and encrypt private payload end-to-end.
+Current vs target topology
+Phone A
+Sender client
+Phone B
+Hotspot + relay host
+Phone C
+Recipient client
+Current: both clients must reach B on the same local IP network; no autonomous cross-network routing.
+Phone A
+Approved origin
+Phone B
+Participating relay
+Phone C
+Destination
+Target: separate Bluetooth peer links; forwarding and expiry are enforced by application logic. A-to-C direct link may be
+unavailable.
+The web-based BFS demonstration is useful concept evidence only. It is not part of this mobile SRS or proof of physical
+multi-hop operation.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 06
+
+-- 6 of 28 --
+
+MESHCHAT / FRD / 01
+Onboarding and connectivity
+Functional requirements are identified by FR-xx for traceability.
+ID / status Requirement (shall) Acceptance evidence
+FR-01 / T Allow local identity setup with a display name and
+stable unique peer identifier; no online account
+required.
+Create identity offline; restart and
+verify stable identifier after
+persistence is added.
+FR-02 / T Request only permissions needed for the selected
+operation; explain purpose and handle denial.
+Deny Bluetooth or Wi-Fi permission;
+app remains usable in unaffected
+modes.
+FR-03 / I Allow user to start the phone relay service on a
+supported hotspot or LAN.
+Host starts, reports address and
+responds to discovery.
+FR-04 / T Allow user to stop hosting and clearly display
+consequences for connected peers and queued
+data.
+Stop host; clients see disconnect;
+host state clears or persists per
+policy.
+FR-05 / I Connect to a discovered relay using its address and
+WebSocket endpoint.
+Two phones on common LAN
+connect and exchange state.
+FR-06 / T Offer a manual IP/port connection fallback and
+validate input.
+Valid local endpoint connects; invalid
+endpoint produces a clear error.
+FR-07 / T Display disconnected, discovering, connecting,
+connected and error states without claiming
+network availability.
+Trigger each state and verify visible
+feedback.
+Business rules
+The user controls hotspot activation in Android settings in the current design. A device may act as host
+or client; the application should not silently change OS wireless settings. Unsupported capabilities
+must be visibly disabled or explained.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 07
+
+-- 7 of 28 --
+
+MESHCHAT / FRD / 02
+Discovery and peer management
+ID / status Requirement (shall) Acceptance evidence
+FR-08 / I Discover local relay hosts by UDP broadcast on the
+documented discovery port.
+Host on common subnet replies;
+client displays usable endpoint.
+FR-09 / I Maintain peer presence after a client joins; update
+the peer list when state changes.
+Join/leave two clients; peer view
+reflects changes.
+FR-10 / P Scan nearby BLE devices and display available
+names/identifiers and signal data where available.
+Physical phone scan returns
+compatible devices; permission denial
+handled.
+FR-11 / P Allow connection to a selected compatible BLE
+device; distinguish pairing from working payload
+transport.
+Connection shown independently of
+data channel readiness.
+FR-12 / T Support approving, rejecting and removing trusted
+contacts for private messaging.
+Unknown peer cannot be silently
+treated as verified.
+FR-13 / T Expose peer capability information and connection
+method.
+User can distinguish LAN, Bluetooth
+and Wi-Fi Direct readiness.
+FR-14 / T Remove stale discovery entries after a configurable
+timeout and provide retry.
+Host stops; entry becomes stale or
+disappears after configured interval.
+Input and output
+Discovery inputs include selected radio mode, OS permission state and local network availability.
+Outputs include candidate relay address, display name or identifier, reachability and optional BLE RSSI.
+An RSSI value is a signal indicator, not an exact distance measurement.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 08
+
+-- 8 of 28 --
+
+MESHCHAT / FRD / 03
+Messaging and channels
+ID / status Requirement (shall) Acceptance evidence
+FR-15 / I Compose and send a text message to a selected
+target peer.
+Recipient receives the message body
+and sender identity.
+FR-16 / I Send and receive messages in supported local
+channels.
+A connected peer subscribed to the
+documented channel receives test
+text.
+FR-17 / I Assign a message/packet identifier to correlate
+messages and updates.
+Repeated status update changes
+existing chat entry, not a new bubble.
+FR-18 / I Show hop-limit setting in documented range 1-7,
+default 3.
+Select boundary values; invalid value
+rejected or clamped.
+FR-19 / T Validate non-empty text and enforce configured
+payload limits before queueing or transmission.
+Blank or oversize messages are
+rejected with explanation.
+FR-20 / T Prevent accidental duplicate sends while permitting
+deliberate retries.
+Repeated tap does not create
+unintended copies; retry tracked.
+FR-21 / T Separate channel visibility from private-message
+access rules.
+Private and channel message tests
+use appropriate policy and labels.
+Current channel examples
+The technical guide identifies #LongFast, #Emergency and #FieldOps as local channel names. These
+are chat labels, not emergency service integrations. Actual membership behavior and authorization
+must be validated from source and tests. [R2]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 09
+
+-- 9 of 28 --
+
+MESHCHAT / FRD / 04
+Delivery, queues and recovery
+ID / status Requirement (shall) Acceptance evidence
+FR-22 / I Queue a direct message at the local relay when its
+known target is offline.
+Disconnect recipient, send DM,
+reconnect recipient; queued text
+appears.
+FR-23 / I Queue outgoing messages locally while the sender
+has no relay connection.
+Send offline; reconnect and observe
+pending queue flush.
+FR-24 / T Distinguish local queued, relay accepted,
+destination received, expired and failed states.
+Relay acceptance alone never
+displays as confirmed destination
+delivery.
+FR-25 / T Require destination acknowledgement for
+confirmed delivery where requested.
+Suppress destination ACK; sender
+remains unconfirmed.
+FR-26 / T Persist bounded queued messages, expire stale
+packets and expose queue full state.
+Restart, expiry and full-capacity tests
+follow configured policy.
+FR-27 / T Forward text through approved Bluetooth peer
+links within hop and expiry bounds.
+Three physical phones; direct
+origin-destination link unavailable;
+relay logs prove forwarding.
+FR-28 / T Suppress duplicate relay packets and avoid sending
+back over the incoming link.
+Deliver same packet twice; only one
+destination delivery and no loop.
+FR-29 / T On loss of a relay or recipient, report interruption
+and retry only while valid.
+Disconnect and restore link;
+retry/expiry behavior matches policy.
+Current queued/relayed/acked labels are not proof of a destination-authenticated acknowledgement. The prototype
+queue resides in RAM and can be lost on restart.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 10
+
+-- 10 of 28 --
+
+MESHCHAT / FRD / 05
+File exchange and consent
+ID / status Requirement (shall) Acceptance evidence
+FR-30 / I Select a file and prepare a transfer manifest
+including size and SHA-256 digest.
+Known test file produces correct
+digest and byte count.
+FR-31 / T Present the intended recipient with file name, size
+and sender; require approval before payload
+transfer.
+Reject offer; no file payload is
+accepted or retained.
+FR-32 / I Send and reassemble file chunks over the current
+local transport.
+Transfer known binary; receiver
+reconstructs exact bytes.
+FR-33 / I Recompute and compare SHA-256 digest after
+reassembly.
+Alter a chunk; receiver reports
+mismatch, not verified success.
+FR-34 / T Enforce transfer, chunk, memory and storage limits;
+reject malformed metadata.
+Oversize manifest or invalid chunk is
+rejected without crashing.
+FR-35 / T Report transfer progress, cancel, failure and
+verification status.
+Cancel midway; UI reports
+cancellation and cleans partial data.
+FR-36 / T Use native Wi-Fi Direct for approved direct file
+exchange.
+Physical devices negotiate P2P;
+verified file transferred offline.
+FR-37 / T Handle interruption explicitly; resume only with
+validated checkpoints, otherwise restart.
+Disconnect mid-transfer; no false
+success; recovery test documented.
+FR-38 / I Provide access to a verified received file through
+supported export/share flow.
+Export file; compare exported bytes
+with original.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 11
+
+-- 11 of 28 --
+
+MESHCHAT / FRD / 06
+Privacy and user experience
+ID / status Requirement (shall) Acceptance evidence
+FR-39 / T Clearly label unencrypted prototype mode and
+avoid misleading secure claims.
+Plaintext mode visibly distinguished
+from authenticated secure mode.
+FR-40 / T Verify peer identity and establish authenticated
+private sessions before secure messaging.
+Unknown or changed key triggers
+explicit trust decision.
+FR-41 / T Encrypt private payloads end-to-end and reject
+invalid authentication tags.
+Relay cannot read protected body;
+modified ciphertext rejected.
+FR-42 / T Allow users to inspect and clear local message
+history and queued items under a stated policy.
+Clear action removes selected local
+records; warns it cannot erase
+remote copies.
+FR-43 / T Show actionable error text for permission, network,
+storage and compatibility failures.
+Inject each failure; UI offers relevant
+recovery action.
+FR-44 / T Provide readable labels, accessible controls and
+consistent message status indicators.
+UI review with large font and screen
+reader; controls remain usable.
+FR-45 / T Avoid exposing message contents or keys in
+diagnostics.
+Inspect debug and release logs;
+sensitive data absent.
+Screen map (target organization)
+Screen / area Functions
+Setup / settings Identity, permission explanations, trust, retention, mode and diagnostics.
+Radio / connection Start host, discover relay, connect/disconnect, connection status.
+Nodes / peers Peer list, scan BLE, capability and trust state.
+Chat / transfer Channel or DM, message status, offer/accept, progress, verified file access.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 12
+
+-- 12 of 28 --
+
+MESHCHAT / FRD / 07
+Use cases and exceptions
+Use case Main success flow Alternate / error flow
+UC-01 Connect Host enables local network; starts relay;
+client discovers and connects; peer list
+syncs.
+Broadcast blocked: use manual fallback (T);
+no reachable host: show retry.
+UC-02 Direct
+text
+Select connected peer; enter text; send;
+relay routes to target; status updates.
+Target offline: queue; no host: local pending
+queue; no final ACK: unconfirmed.
+UC-03 Offline
+recovery
+Sender sends while target unavailable; relay
+retains; target rejoins; flush and confirm.
+Host process dies: current RAM queue lost;
+target persistence recovers valid records.
+UC-04 File
+transfer
+Select file; target approves (T); manifest and
+chunks sent; verify; export.
+Rejected, interrupted, invalid or hash
+mismatch: report failure; clean or resume
+per policy.
+UC-05
+Multi-hop (T)
+A has no direct link to C; B accepts packet,
+checks limits and relays; C acknowledges.
+No path or expiry: retain only within policy;
+never claim delivered.
+UC-06 Secure
+DM (T)
+Verify peer; establish authenticated session;
+send sealed payload; destination verifies and
+decrypts.
+Unknown key, replay or invalid tag: reject or
+require trust review.
+Preconditions and postconditions
+Each use case assumes a compatible device, valid local identity and permissions appropriate to its
+selected mode. Success means the relevant recipient or verification step has completed, not merely
+that the sender initiated the operation. Errors must preserve consistent state and avoid false delivery
+claims.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 13
+
+-- 13 of 28 --
+
+MESHCHAT / TRD / 01
+Mobile architecture
+Presentation
+Flutter screens and state
+Application
+Message, peer and file services
+Transport
+Local IP sockets; BLE / P2P target
+Layered mobile design: presentation does not directly manipulate raw socket frames or cryptographic keys.
+Component Role / implementation mapping
+Flutter UI Chat, Radio and Nodes views; user interaction, status and errors.
+MeshTransportService Client socket lifecycle, message serialization, peer state, pending outbound
+queue; BLE scan/pair.
+LocalRelayServer Embedded Dart HttpServer, WebSocket /ws, UDP discovery responder, peer
+lookup and offline DM queues.
+HybridFileService Reads file bytes, computes digest, chunks and prepares transfers.
+Mesh models Represent peer/message data and LoRa-style frame metadata; exact schema
+requires code audit.
+Target transport adapters Separate Bluetooth peer transport, Wi-Fi Direct native integration and
+capability checks.
+Target persistence / security Durable repository, key management and authenticated encryption behind
+application services.
+Architectural constraints
+The mobile app hosts its own backend locally using Dart. Node.js, Express and React belong to other
+project components and are not required to run the phone-hosted relay. Keep transport-specific
+details separate from user interface state. [R2, R3]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 14
+
+-- 14 of 28 --
+
+MESHCHAT / TRD / 02
+Technology and API inventory
+Technology / API Use Evidence status
+Flutter / Dart Mobile UI and local business logic. I
+dart:io HttpServer, WebSocket, RawDatagramSocket
+and file I/O.
+I
+dart:convert JSON and Base64 representation. I (guide describes
+formats)
+crypto SHA-256 file hashing. I
+flutter_blue_plus BLE discovery and connection. P
+path_provider / share_plus Temporary file export and sharing. I
+Android Wi-Fi / hotspot User configures local IP connectivity through
+OS.
+I
+Android WifiP2pManager Native Wi-Fi Direct discovery and group
+negotiation.
+T
+Android permissions / lifecycle Capability-dependent runtime permission and
+background handling.
+I/P; audit required
+SQLite or Hive Persistent message/peer/queue repository
+(choose one).
+T
+Maintained cryptographic library
++ Android Keystore
+Authenticated encryption and protected key
+material; selection pending.
+T
+External API boundary
+No internet-facing messaging API is required for the phone-only offline mode. OS APIs and local
+sockets are the external interfaces. Exact package versions, supported Android API levels and native
+integration must be confirmed in pubspec.yaml, lockfile and Android build/manifest files; they are not
+available in the supplied guides.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 15
+
+-- 15 of 28 --
+
+MESHCHAT / TRD / 03
+Discovery and local network
+ID Technical constraint Status
+TR-01 Android Flutter app with embedded Dart relay; no cloud dependency for local
+messaging.
+I
+TR-02 UDP discovery uses port 45454; request MESHCHAT_DISCOVER; reply
+MESHCHAT_RELAY:3000.
+I
+TR-03 WebSocket endpoint ws://<host-ip>:3000/ws over local TCP/IP. I
+TR-04 Limit discovery retries, validate response source/format and handle unavailable
+endpoints.
+T
+TR-05 Separate transport connection state from peer application presence. T
+TR-06 Handle OS permission and capability checks before enabling radio operations. T
+TR-07 Native Wi-Fi Direct group negotiation via supported Android APIs, with clear
+fallback/error.
+T
+Client
+UDP broadcast :45454
+Host
+Replies with relay port
+Client
+Connects to /ws :3000
+Discovery sequence: host address is obtained from the UDP response; WebSocket is then used for application data.
+UDP broadcast is not reliable and may be blocked by access point isolation or OS/network behavior.
+Discovery is not authentication. The current ws:// endpoint is unencrypted; treat the local network as
+untrusted. Do not expose the relay on a public network. [R2]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 16
+
+-- 16 of 28 --
+
+MESHCHAT / TRD / 04
+Protocol and data contracts
+Reported event names are distinguished from proposed schema additions.
+Event / object Reported purpose / fields
+peer:join Client presence: peer ID and callsign.
+peers:updated Relay publishes peer list changes.
+state:sync Synchronizes client state; triggers pending queue flush.
+message:send JSON with packetId, senderId, targetId or channel, body, hopLimit and wantAck.
+message:received Relay forwards or reports message state; ackStatus values include queued,
+relayed, acked.
+file:manifest File name, totalBytes, sha256, totalChunks.
+file:chunk Base64-encoded data slices; exact indexing and routing keys to verify in source.
+Target schema additions / validation (TR-08 to TR-10)
+TR-08 (T): Version each envelope; define message/transfer IDs, origin and recipient, creation/expiry,
+hop budget, type and bounded payload. Validate mandatory fields, lengths and allowed values before
+processing.
+TR-09 (T): Define explicit acknowledgement events with original packet ID and acknowledging
+destination. Keep relay acceptance separate from destination receipt.
+TR-10 (T): Reject unknown protocol versions safely, out-of-range chunks, malformed Base64,
+inconsistent sizes and replayed IDs. Do not allocate storage based solely on peer-supplied counts.
+This is a requirements-level contract, not a verified wire specification. Confirm exact event fields in Dart models and
+services before implementing interoperable clients.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 17
+
+-- 17 of 28 --
+
+MESHCHAT / TRD / 05
+Routing and reliability
+ID Technical requirement Status
+TR-11 Route local DM using targetId and connected peer table; channel messages follow
+channel delivery logic.
+I
+TR-12 Maintain relay _storeAndForward and sender _pendingOutbound queues for
+temporary disconnection.
+I
+TR-13 Use packet/message IDs for client upsert; avoid repeated display. I
+TR-14 Implement bounded seen-ID cache and forwarding rule: validate, reject
+duplicates/expired, deliver locally if destination, otherwise decrement hop budget
+before eligible relay forwarding.
+T
+TR-15 Do not forward back on incoming link; apply approved relay policy and queue limits. T
+TR-16 Persist pending packets and expiry; recover after restart and use bounded
+retry/backoff.
+T
+TR-17 Correlate destination ACK with original ID; do not treat socket send or relay
+acceptance as delivery.
+T
+Target message-state model
+Created
+Validated locally
+Queued / accepted
+Awaiting destination
+Delivered
+Valid destination ACK
+A queued or relay-accepted message can become failed or expired if the destination cannot be reached; retries must preserve
+packet identity.
+Current hop-limit UI is documented as 1-7 (default 3). This is not proof that real multi-hop decrement
+and alternate-path routing work on phones. Current host loss breaks client paths; target recovery is
+subject to a future reachable peer. [R2]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 18
+
+-- 18 of 28 --
+
+MESHCHAT / TRD / 06
+File transfer pipeline
+Prepare
+Read file; size; hash
+Transmit
+Manifest + chunks
+Verify
+Reassemble; hash; export
+Current pipeline uses JSON and Base64 over WebSocket; target adds receiver approval, authenticated metadata and Wi-Fi
+Direct.
+ID Technical requirement Status
+TR-18 Compute SHA-256 of original file and include digest in manifest; verify reassembled
+bytes.
+I
+TR-19 Use documented mobile hybrid chunk size of 64 KB (guide notation); confirm exact
+byte constant. Base64 encodes binary chunks.
+I
+TR-20 Retain documented pure LoRa guard (>25 KB blocked) and 200-byte chunk option as
+prototype behavior; actual external radio transport incomplete.
+P
+TR-21 Use stable transfer ID, total size, chunk index and count; authenticate metadata in
+secure mode.
+T
+TR-22 Require acceptance; validate file names, enforce limits and isolate partial files. T
+TR-23 Use bounded streaming/buffering; handle duplicate/out-of-order chunks and
+cancellation.
+T
+TR-24 Only mark completed when length and digest match; use verified checkpoints for
+optional resume.
+T
+SHA-256 detects content mismatch but does not authenticate an untrusted sender or protect against
+replacement of both file and digest. File approval and authenticated metadata are required for the
+target secure design. [R1, R2]
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 19
+
+-- 19 of 28 --
+
+MESHCHAT / TRD / 07
+Security and privacy architecture
+Threat model: nearby untrusted peers, a relay that can observe traffic, malformed input, spoofed
+identities, replays, excessive traffic and loss of a device. Current plaintext WebSocket mode has no
+confirmed end-to-end confidentiality. Target requirements below must be implemented and reviewed
+before secure claims.
+ID Technical requirement Status
+TR-25 Bind private sessions to authenticated peer identity using a reviewed
+key-establishment design; confirm identity through explicit trust verification.
+T
+TR-26 Use maintained AES-256-GCM authenticated encryption for private payloads with
+unique nonces per key, authenticated immutable metadata and tag verification.
+T
+TR-27 Keep private payload ciphertext at intermediary relays; distinguish mutable routing
+fields from authenticated immutable fields.
+T
+TR-28 Protect long-term private keys with Android Keystore or equivalent supported secure
+storage; avoid plaintext secrets in files/logs.
+T
+TR-29 Reject replayed/invalid secure packets; apply rate limits and bounded parsing before
+allocating resources.
+T
+TR-30 Authenticate file metadata and protect private file data; reject tampering or trust
+failures without silent downgrade.
+T
+TR-31 Minimize collected data; no unnecessary telemetry or online account; document local
+retention and metadata exposure.
+T
+Proposed cryptographic direction: reviewed authenticated key exchange and key derivation, not a custom protocol
+invented for this document. Exact library, handshake, key rotation and nonce strategy require design review. Encryption
+cannot hide all routing metadata or guarantee availability.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 20
+
+-- 20 of 28 --
+
+MESHCHAT / TRD / 08
+Storage and application lifecycle
+Entity Target data / behavior
+Peer Stable ID, display name, capability, trust state, last seen and optional verified key
+reference.
+Message Message/packet ID, sender, target or channel, created/expiry time, status and
+protected payload.
+Queue entry Packet reference, destination, expiry, retry count, next attempt, routing state.
+Seen packet Packet ID plus expiry; bounded cache; prune expired records.
+Transfer Transfer ID, safe display name, declared size, digest, chunk count, status and validated
+checkpoint.
+Settings Identity reference, selected mode, retention, limits and user-approved options.
+Storage requirements
+TR-32 (I): Current messages, peers and queues reside in Dart Lists/Maps; temporary file export uses
+Android cache. Process loss can clear volatile state. [R2]
+TR-33 (T): Choose a persistent repository, define schema migration, transaction boundaries,
+quota/expiry policy and safe deletion. Keys must not be stored as ordinary plaintext database fields.
+TR-34 (T): Handle process death, background limits, screen lock, network change and storage
+exhaustion without false delivery status. Use OS-supported background mechanisms only when
+necessary and transparent to the user.
+TR-35 (T): Sanitize export paths, keep partial files separate and avoid opening unverified content
+automatically. Reclaim abandoned transfer data according to policy.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 21
+
+-- 21 of 28 --
+
+MESHCHAT / TRD / 09
+Build, deployment and diagnostics
+Development and build requirements
+• Install Flutter SDK, Dart tooling, Android SDK, compatible JDK and Git. Open the flutter_app
+directory containing pubspec.yaml in VS Code or Android Studio.
+• Use flutter doctor -v to validate environment; run flutter pub get to resolve dependencies; use flutter
+devices and flutter run to launch debug build.
+• Gradle wrapper and Android Gradle Plugin versions must remain compatible with the project. Use
+the repository-pinned versions, verify trusted downloads and do not commit local machine file URLs.
+• For release testing, use flutter build apk --release with appropriate signing configuration. Keep
+signing keys, credentials and machine-local files out of version control.
+Technical requirements
+TR-36 (T): Maintain reproducible dependency lockfiles, toolchain versions and build instructions;
+record commit and APK hash for each experiment.
+TR-37 (T): Record structured diagnostic events for connection, queue, routing and file verification
+without private message text or keys.
+TR-38 (T): Test debug and release builds; verify runtime offline by disabling internet and cellular data
+while retaining intended local wireless link.
+Observed development blocker in the conversation: Gradle distribution download timed out; a corrected local ZIP URL
+reached assembleDebug. A successful APK build or launch has not been confirmed. Emulator testing is not a substitute
+for real wireless testing.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 22
+
+-- 22 of 28 --
+
+MESHCHAT / SRS / 04
+Nonfunctional requirements
+All targets below are proposed acceptance criteria, not measured results.
+ID Quality requirement Provisional acceptance target / evidence
+NFR-01 Offline availability All core local text/file workflows complete with internet and cellular
+data disabled on supported phones.
+NFR-02 Reliability At least 95% of 100 direct messages delivered within 10 s on
+defined stable LAN; report failures.
+NFR-03 Responsiveness Median direct message latency <= 1 s on defined stable LAN; report
+p95 separately.
+NFR-04 File integrity 100% of completed files match original SHA-256; corrupted test
+transfers never marked verified.
+NFR-05 Queue recovery All valid test queued messages restored after controlled restart once
+persistence is implemented; expired records not sent.
+NFR-06 Security All defined invalid-tag, replay, untrusted-key and malformed-frame
+negative tests pass before secure release.
+NFR-07 Compatibility Test at least 3 physical phones, preferably 5 across multiple models;
+document Android versions and failures.
+NFR-08 Resource bounds Enforce configured queue, file and cache limits; no crash or
+uncontrolled allocation during limit tests.
+NFR-09 Usability Complete connect, send and receive-file tasks with readable status;
+verify permission denial and large text.
+NFR-10 Maintainability Separation of UI, services, transport and persistence; reproducible
+documented build and automated core tests.
+Performance thresholds are suggested project targets, not commitments from the literature. Team must approve workloads,
+test deadlines, supported models and exact limits before release acceptance.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 23
+
+-- 23 of 28 --
+
+MESHCHAT / SRS / 05
+Verification and acceptance cases
+Test / links Procedure Expected evidence
+TC-01 / FR-01–07 Start host; connect client offline; stop host;
+deny permissions.
+Correct state transitions; actionable
+errors.
+TC-02 / FR-08–14 Discover relay and scan BLE; test stale
+entries and trust.
+Valid candidate list; no false data
+readiness.
+TC-03 / FR-15–21 Send DM/channel text; inject duplicate
+update and invalid length.
+Correct destination; one UI entry;
+invalid input rejected.
+TC-04 / FR-22–26,29 Disconnect target and sender; restore;
+restart; suppress final ACK.
+Queue flush; target persistence; no
+false final status.
+TC-05 / FR-27–28 Use 3 phones with verified absent A-C link;
+repeat packet and expire budget.
+Relay forwarding logs; one delivery; no
+excess forwarding.
+TC-06 / FR-30–35,38 Send known files; reject offer;
+corrupt/truncate chunk; cancel.
+Exact digest; no unverified export;
+bounded cleanup.
+TC-07 / FR-36–37 Negotiate Wi-Fi Direct; interrupt transfer
+and reconnect.
+Verified completion or explicit
+restart/failure.
+TC-08 / FR-39–41,45 Inspect plaintext warning; test changed
+key, replay, modified ciphertext, logs.
+No false secure claims; secure mode
+rejects invalid data.
+TC-09 / FR-42–44 Clear history, trigger storage/permission
+error, test accessibility.
+Policy applied; understandable and
+readable UI.
+TC-10 / NFR-01–10 Run offline, performance, resource,
+compatibility and release-build tests.
+Recorded results and approved
+thresholds.
+Execution status: not run for this document. Test logs should contain case ID, app commit, device, preconditions, actual result,
+pass/fail, and defect reference.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 24
+
+-- 24 of 28 --
+
+MESHCHAT / SRS / 06
+Experimental evaluation plan
+Adapted from the project literature survey [R1, p. 7].
+Experiment Measurements
+Direct text offline Unique delivery ratio, median/p95 latency.
+Multi-hop text Delivery ratio, delay, relayed packets per delivered message; verify no A-C
+link.
+Interrupted delivery Recovery success, delay after reconnection, duplicates and expiry.
+Files and recovery 100 KiB, 1 MiB, 10 MiB files; setup time, verified goodput and
+resume/restart outcome.
+Concurrent traffic Text latency during file transfer, disconnections and completion.
+Resource consumption Storage, CPU where available, and battery/energy estimate under controlled
+conditions.
+Experimental controls
+• At least 10 independent repetitions per configuration, fixed message set, same devices and
+environment for baseline comparisons; report variability and all failures.
+• Record app commit, Android version, handset model, topology, payload size, radio settings and
+environmental conditions.
+• Measure setup separately from payload transfer. Use synchronized clocks or sender-observed
+acknowledgements and state the method.
+• Compare Bluetooth-only baseline with hybrid mode only when both are implemented and testable.
+Never claim faster or more reliable operation without matched evidence.
+Metric definitions
+Delivery ratio = unique messages received within stated deadline / messages generated. File goodput
+= verified payload bytes / payload transfer duration. Recovery ratio = successful recovered attempts /
+interrupted attempts. All failed attempts remain in denominators.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 25
+
+-- 25 of 28 --
+
+MESHCHAT / SRS / 07
+Traceability and release gates
+Functional scope Technical mapping Acceptance cases
+FR-01–07 Setup & connection TR-01,03,05–07,33–34 TC-01
+FR-08–14 Discovery & peers TR-02,04–06,25,33 TC-02
+FR-15–21 Messaging TR-08–11,13–15 TC-03
+FR-22–29 Reliability & relay TR-09,11–17,32–34 TC-04, TC-05
+FR-30–38 File exchange TR-07,18–24,30,35 TC-06, TC-07
+FR-39–45 Security & UX TR-25–31,33–38 TC-08, TC-09
+NFR-01–10 Quality TR-01–38; applicable controls TC-10
+Release gates
+Gate Exit criteria
+G1: prototype baseline Successful APK build and install; two phones verify local discovery, direct text and
+file hash. Known limitations documented.
+G2: reliable local
+operation
+Destination acknowledgements, expiry and bounded persistence pass recovery
+tests.
+G3: hybrid mesh target Physical multi-hop and Wi-Fi Direct tests pass; supported handset matrix
+documented.
+G4: secure target Identity, authenticated encryption, tamper/replay tests and independent design
+review complete.
+G5: academic evaluation Repeatable experiments completed; limitations reported; faculty/team review and
+sign-off.
+A gate remains open until evidence is attached. Current documentation reports prototype capabilities
+but does not establish any gate has passed in this build environment.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 26
+
+-- 26 of 28 --
+
+MESHCHAT / SRS / 08
+Risks, decisions and roadmap
+Risk / open decision Mitigation / next action
+Host disconnect / RAM loss Expose host failure; add bounded durable queues and explicit delivery
+status.
+BLE throughput / background
+restrictions
+Prototype actual peer transport on physical phones; record
+compatibility; no range guarantees.
+Wi-Fi Direct interoperability Implement native adapter, permission handling and fallback; test multiple
+models.
+Plaintext / identity spoofing Label prototype; implement reviewed authenticated sessions; security
+testing before claims.
+Storage / memory exhaustion Approve max file size, queue quota, retention, chunk limit and cleanup
+rules.
+Unconfirmed Android/toolchain
+versions
+Inspect pubspec, manifest, Gradle and lockfiles; pin tested
+SDK/JDK/AGP combination.
+Build network timeout Verify Gradle distribution and dependency access; record successful
+build before testing.
+Scope creep / unproven novelty Keep voice, city-wide coverage and multi-hop files outside initial target;
+evaluate defined workloads.
+Implementation sequence (proposed)
+1. Stabilize local Android build and baseline tests. 2. Improve queue semantics and storage. 3.
+Implement Bluetooth peer transport and bounded relaying. 4. Implement Wi-Fi Direct file exchange
+and recovery. 5. Add authenticated security (design before transport integration; secure mode
+mandatory before sensitive use). 6. Run evaluation, fix defects and prepare reviewed release.
+Decisions pending: minimum Android version, supported models, identity verification UX, crypto and
+database libraries, retention/quotas, timeout values, file limit and approved performance targets. No
+dates or individual assignments have been invented.
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 27
+
+-- 27 of 28 --
+
+MESHCHAT / APPENDIX
+References and sign-off
+Project source documents
+[R1] MeshChat Literature Survey, 1 December 2026, 8 pp. Supplied PDF: MeshChat_Revised_Literature_Survey.pdf. Design
+scope, research questions and evaluation: pp. 6-7; external references: p. 8.
+[R2] MeshChat - Working Mechanism and Technical Concepts, 8 pp. Supplied PDF:
+MeshChat_Working_Mechanism_and_Technical_Concepts.pdf. Reported audit, mobile implementation and planned features:
+pp. 1-6; flows: pp. 7-8.
+[R3] MeshChat - How It Works, Explained in Simple Words. Supplied PDF: MeshChat_Simple_Explanation_Guide.pdf. Project
+overview, terminology and feature-status descriptions.
+Related systems reviewed in R1: Bitchat, Briar, Bridgefy security analysis, Serval Mesh/Rhizome, Haggle and Google Nearby
+Connections. Primary reference links appear in R1; they were not independently rechecked for this document. Requirements,
+test IDs and thresholds are authored proposals derived from the project scope.
+Glossary
+Term Meaning
+BLE / P2P Bluetooth Low Energy / peer-to-peer
+UDP / TCP / WebSocket Datagram discovery / reliable byte transport / bidirectional application connection
+TTL / ACK Hop or lifetime bound (define explicitly) / acknowledgement
+SHA-256 / AES-GCM One-way integrity digest / authenticated symmetric encryption
+Store-and-forward Retain a message while a destination or route is unavailable, then attempt delivery
+later.
+Approval record
+Role Name / signature Date
+Project team representative ____________________ ____________
+Faculty guide / reviewer ____________________ ____________
+MeshChat Mobile | Requirements baseline v1.0 | 03 Dec 2026 28
+
+-- 28 of 28 --
+

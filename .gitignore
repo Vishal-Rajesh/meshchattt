@@ -1,8 +1,17 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
-*.log
-.env*
+# Local checkouts and portable archives
+/flutter_app.worktrees/
+/MeshChat-portable.zip
+
+# Local configuration and secrets
+.env
+.env.*
 !.env.example
+*.jks
+*.keystore
+key.properties
+local.properties
+
+# Generated files
+*.log
+.DS_Store
+Thumbs.db

@@ -222,6 +222,13 @@ Future<void> validatePacket(Json p, {int? time}) async {
 }
 
 void validateManifest(Json m) {
+  if (m['kind'] == 'voice' &&
+      (m['durationMs'] is! int ||
+          m['durationMs'] < 1 ||
+          m['durationMs'] > 60000 ||
+          !(m['name'] is String && (m['name'] as String).endsWith('.m4a')))) {
+    throw const FormatException('Invalid voice message (limit 60 seconds)');
+  }
   if (m['name'] is! String ||
       (m['name'] as String).isEmpty ||
       (m['name'] as String).length > 160 ||

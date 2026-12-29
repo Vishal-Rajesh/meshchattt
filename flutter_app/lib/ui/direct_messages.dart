@@ -1,8 +1,9 @@
 import 'package:flutter/material.dart';
 import '../core/mesh_service.dart';
-import 'demo_store.dart';
+import 'chat_models.dart';
 import 'file_sharing.dart';
 import 'presentation.dart';
+import 'voice_messages.dart';
 
 List<ChatContact> nearbyContacts(MeshService service) {
   final people = <String, ChatContact>{};
@@ -26,50 +27,81 @@ List<ChatContact> nearbyContacts(MeshService service) {
       ),
     );
   }
+  for (final transfer in service.transfers.values) {
+    final id = transfer['peer'] as String;
+    people.putIfAbsent(
+      id,
+      () => ChatContact(id: id, name: displayName(transfer['sender'])),
+    );
+  }
   return people.values.toList();
 }
 
 List<Map<String, dynamic>> directHistory(MeshService service, String id) =>
-    service.messages
-        .where(
-          (m) =>
-              (m['from'] == id && m['to'] == service.identity.id) ||
-              (m['from'] == service.identity.id && m['to'] == id),
-        )
-        .toList();
+    (service.messages
+          .where(
+            (m) =>
+                (m['from'] == id && m['to'] == service.identity.id) ||
+                (m['from'] == service.identity.id && m['to'] == id),
+          )
+          .toList()
+        ..addAll(
+          service.transfers.values
+              .where((t) => t['peer'] == id)
+              .map(
+                (t) => <String, dynamic>{
+                  'id': t['id'],
+                  'body': t['kind'] == 'voice' ? 'Voice message' : t['name'],
+                  'attachment': t,
+                  'from': t['incoming'] == true ? id : service.identity.id,
+                  'to': t['incoming'] == true ? service.identity.id : id,
+                  'time': t['time'] ?? 0,
+                  'status': t['status'],
+                },
+              ),
+        ))
+      ..sort((a, b) => (a['time'] as int).compareTo(b['time'] as int));
+
+/// Discovery belongs in Nearby; the inbox contains actual conversations only.
+List<ChatContact> conversationContacts(MeshService service) {
+  final contacts = nearbyContacts(
+    service,
+  ).where((contact) => directHistory(service, contact.id).isNotEmpty).toList();
+  contacts.sort(
+    (a, b) => (directHistory(service, b.id).last['time'] as int).compareTo(
+      directHistory(service, a.id).last['time'] as int,
+    ),
+  );
+  return contacts;
+}
 
 class DirectMessagesPanel extends StatelessWidget {
   final MeshService service;
-  final DemoStore demo;
+  final VoidCallback onFindPeople;
   final Map<String, int> readCounts;
   final ValueChanged<ChatContact> onOpen;
   const DirectMessagesPanel({
     super.key,
     required this.service,
-    required this.demo,
+    required this.onFindPeople,
     required this.readCounts,
     required this.onOpen,
   });
 
   Widget contactTile(ChatContact contact) {
-    final history = contact.demo ? demo.messages(contact.id) : null;
-    final real = contact.demo ? null : directHistory(service, contact.id);
-    final hasMessages = contact.demo ? history!.isNotEmpty : real!.isNotEmpty;
-    final last = contact.demo && hasMessages ? history!.last : null;
-    final lastReal = !contact.demo && hasMessages ? real!.last : null;
-    final preview = last != null
-        ? last.attachment?.file.name ?? last.body
-        : lastReal?['body'] as String? ?? 'Say hello. Start a conversation.';
-    final time =
-        last?.time ??
-        (lastReal == null
-            ? null
-            : DateTime.fromMillisecondsSinceEpoch(lastReal['time']));
-    final incoming =
-        real?.where((m) => m['from'] != service.identity.id).length ?? 0;
-    final unread = contact.demo
-        ? demo.unread[contact.id] ?? 0
-        : (incoming - (readCounts[contact.id] ?? 0)).clamp(0, incoming);
+    final history = directHistory(service, contact.id);
+    final last = history.isEmpty ? null : history.last;
+    final preview = last?['body'] as String? ?? '';
+    final time = last == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(last['time']);
+    final incoming = history
+        .where((m) => m['from'] != service.identity.id)
+        .length;
+    final unread = (incoming - (readCounts[contact.id] ?? 0)).clamp(
+      0,
+      incoming,
+    );
     return Card(
       child: InkWell(
         borderRadius: BorderRadius.circular(20),
@@ -99,7 +131,7 @@ class DirectMessagesPanel extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: unread > 0 ? Colors.white : muted,
+                        color: unread > 0 ? ink : muted,
                         fontSize: 13,
                       ),
                     ),
@@ -136,7 +168,7 @@ class DirectMessagesPanel extends StatelessWidget {
                         child: Text(
                           '$unread',
                           style: const TextStyle(
-                            color: ink,
+                            color: Colors.white,
                             fontSize: 11,
                             fontWeight: FontWeight.bold,
                           ),
@@ -155,49 +187,62 @@ class DirectMessagesPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final nearby = nearbyContacts(service);
+    final nearby = conversationContacts(service);
     return ListView(
       padding: const EdgeInsets.fromLTRB(18, 18, 18, 8),
       children: [
-        const Text(
-          'Stay close. Stay connected.',
-          style: TextStyle(
-            fontSize: 25,
-            fontWeight: FontWeight.w700,
-            letterSpacing: -.7,
-          ),
-        ),
-        const SizedBox(height: 8),
-        const Text(
-          'Your conversations, one person at a time.',
-          style: TextStyle(color: muted, height: 1.5),
-        ),
-        const SizedBox(height: 22),
         if (nearby.isNotEmpty) ...[
           const Text(
-            'NEARBY CONTACTS',
+            'Stay close. Stay connected.',
             style: TextStyle(
-              color: mint,
-              fontSize: 11,
-              letterSpacing: 1.5,
-              fontWeight: FontWeight.bold,
+              fontSize: 25,
+              fontWeight: FontWeight.w700,
+              letterSpacing: -.7,
             ),
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Your conversations, one person at a time.',
+            style: TextStyle(color: muted, height: 1.5),
+          ),
+          const SizedBox(height: 22),
+        ],
+        if (nearby.isEmpty) ...[
+          const UiEmptyState(
+            icon: Icons.chat_bubble_outline_rounded,
+            title: 'Your first hello starts here',
+            description:
+                'Connect with someone nearby to start chatting.\nYour conversations will appear here.',
+          ),
+          FilledButton.icon(
+            onPressed: onFindPeople,
+            icon: const Icon(Icons.add_comment_outlined),
+            label: const Text('Start a conversation'),
+          ),
+        ] else ...[
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'MESSAGES',
+                  style: TextStyle(
+                    color: mint,
+                    fontSize: 11,
+                    letterSpacing: 1.5,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: onFindPeople,
+                icon: const Icon(Icons.add, size: 18),
+                label: const Text('New chat'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           ...nearby.map(contactTile),
         ],
-        const SizedBox(height: 8),
-        const Text(
-          'MESSAGES',
-          style: TextStyle(
-            color: mint,
-            fontSize: 11,
-            letterSpacing: 1.5,
-            fontWeight: FontWeight.bold,
-          ),
-        ),
-        const SizedBox(height: 12),
-        ...demo.contacts.map(contactTile),
       ],
     );
   }
@@ -206,13 +251,11 @@ class DirectMessagesPanel extends StatelessWidget {
 class ConversationScreen extends StatefulWidget {
   final ChatContact contact;
   final MeshService service;
-  final DemoStore demo;
   final VoidCallback onShowFiles;
   const ConversationScreen({
     super.key,
     required this.contact,
     required this.service,
-    required this.demo,
     required this.onShowFiles,
   });
   @override
@@ -227,7 +270,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
   @override
   void initState() {
     super.initState();
-    updates = Listenable.merge([widget.service, widget.demo]);
+    updates = widget.service;
     updates.addListener(changed);
   }
 
@@ -260,11 +303,7 @@ class _ConversationScreenState extends State<ConversationScreen> {
     final text = composer.text.trim();
     setState(() => sending = true);
     try {
-      if (widget.contact.demo) {
-        widget.demo.send(widget.contact.id, text);
-      } else {
-        await widget.service.sendText(widget.contact.id, text);
-      }
+      await widget.service.sendText(widget.contact.id, text);
       composer.clear();
       latest();
     } catch (error) {
@@ -292,15 +331,11 @@ class _ConversationScreenState extends State<ConversationScreen> {
           contacts: [widget.contact],
           initialContact: widget.contact,
           onSend: (contact, file) async {
-            if (contact.demo) {
-              widget.demo.attach(contact.id, file);
-            } else {
-              await widget.service.offerFile(
-                contact.id,
-                file.name,
-                await file.read(),
-              );
-            }
+            await widget.service.offerFile(
+              contact.id,
+              file.name,
+              await file.read(),
+            );
           },
         ),
       ),
@@ -312,12 +347,38 @@ class _ConversationScreenState extends State<ConversationScreen> {
     );
   }
 
+  Future<void> recordVoice() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      backgroundColor: panel,
+      builder: (_) => VoiceRecorderSheet(
+        onSend: (bytes, duration) async {
+          await widget.service.offerFile(
+            widget.contact.id,
+            'Voice-${DateTime.now().millisecondsSinceEpoch}.m4a',
+            bytes,
+            voiceDurationMs: duration,
+          );
+          latest();
+        },
+      ),
+    );
+  }
+
+  Widget voiceTransfer(Map<String, dynamic> transfer) => VoiceTransferNote(
+    key: ValueKey(transfer['id']),
+    service: widget.service,
+    transfer: transfer,
+  );
+
   Widget bubble({
     required String body,
     required bool mine,
     required DateTime time,
     required String status,
-    DemoTransfer? attachment,
+    Map<String, dynamic>? transfer,
   }) => Align(
     alignment: mine ? Alignment.centerRight : Alignment.centerLeft,
     child: Container(
@@ -329,19 +390,46 @@ class _ConversationScreenState extends State<ConversationScreen> {
       margin: const EdgeInsets.only(bottom: 12),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: mine ? const Color(0xff24483d) : panel,
+        color: mine ? accentSurface : panel,
+        border: Border.all(color: line),
         borderRadius: BorderRadius.circular(18),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (attachment != null)
-            DemoTransferCard(
-              transfer: attachment,
-              store: widget.demo,
-              compact: true,
+          if (transfer != null && transfer['kind'] == 'voice')
+            voiceTransfer(transfer),
+          if (transfer != null && transfer['kind'] != 'voice')
+            InkWell(
+              onTap: () {
+                Navigator.pop(context);
+                widget.onShowFiles();
+              },
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.insert_drive_file_outlined, color: mint),
+                  const SizedBox(width: 10),
+                  Flexible(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          transfer['name'] as String,
+                          style: const TextStyle(fontWeight: FontWeight.w600),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${transfer['status']} · View in Files',
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
             ),
-          if (body.isNotEmpty)
+          if (body.isNotEmpty && transfer == null)
             SelectableText(body, style: const TextStyle(height: 1.45)),
           const SizedBox(height: 8),
           Wrap(
@@ -374,16 +462,10 @@ class _ConversationScreenState extends State<ConversationScreen> {
   Widget build(BuildContext context) {
     final contact = widget.contact;
     final peer = widget.service.peers[contact.id];
-    final name = contact.demo
-        ? contact.name
-        : displayName(peer?['name'], fallback: contact.name);
-    final online = contact.demo ? contact.online : peer?['online'] == true;
-    final demoMessages = widget.demo.messages(contact.id);
+    final name = displayName(peer?['name'], fallback: contact.name);
+    final online = peer?['online'] == true;
     final realMessages = directHistory(widget.service, contact.id);
-    final count = contact.demo ? demoMessages.length : realMessages.length;
-    final transfers = widget.service.transfers.values
-        .where((t) => t['peer'] == contact.id)
-        .toList();
+    final count = realMessages.length;
     return Scaffold(
       appBar: AppBar(
         titleSpacing: 0,
@@ -430,12 +512,12 @@ class _ConversationScreenState extends State<ConversationScreen> {
             constraints: const BoxConstraints(maxWidth: 820),
             child: Column(
               children: [
-                if (!contact.demo)
+                if (!widget.service.secureDm || peer?['trusted'] != true)
                   Padding(
                     padding: const EdgeInsets.all(12),
                     child: Text(
                       widget.service.secureDm
-                          ? 'Only approved contacts can message you privately.'
+                          ? 'Verify this person in Nearby before sending privately.'
                           : 'Messages in this chat are not encrypted.',
                       textAlign: TextAlign.center,
                       style: const TextStyle(color: muted, fontSize: 11),
@@ -458,16 +540,6 @@ class _ConversationScreenState extends State<ConversationScreen> {
                           itemCount: count,
                           itemBuilder: (_, index) {
                             final i = count - index - 1;
-                            if (contact.demo) {
-                              final m = demoMessages[i];
-                              return bubble(
-                                body: m.body,
-                                mine: m.mine,
-                                time: m.time,
-                                status: 'Sent',
-                                attachment: m.attachment,
-                              );
-                            }
                             final m = realMessages[i];
                             return bubble(
                               body: m['body'],
@@ -476,26 +548,19 @@ class _ConversationScreenState extends State<ConversationScreen> {
                                 m['time'],
                               ),
                               status: m['status'],
+                              transfer: m['attachment'],
                             );
                           },
                         ),
                 ),
-                if (!contact.demo && transfers.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: TextButton.icon(
-                      onPressed: () {
-                        Navigator.pop(context);
-                        widget.onShowFiles();
-                      },
-                      icon: const Icon(Icons.insert_drive_file_outlined),
-                      label: Text(
-                        '${transfers.length} file transfer(s) · View in Files',
-                      ),
-                    ),
+                Container(
+                  margin: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: panel,
+                    borderRadius: BorderRadius.circular(24),
+                    border: Border.all(color: line),
                   ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(8, 8, 12, 12),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.end,
                     children: [
@@ -520,12 +585,18 @@ class _ConversationScreenState extends State<ConversationScreen> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      IconButton.filled(
-                        tooltip: 'Send message',
-                        onPressed: sending || composer.text.trim().isEmpty
+                      PrimaryIconButton(
+                        tooltip: composer.text.trim().isEmpty
+                            ? 'Record voice message'
+                            : 'Send message',
+                        onPressed: sending
                             ? null
+                            : composer.text.trim().isEmpty
+                            ? recordVoice
                             : send,
-                        icon: const Icon(Icons.arrow_upward),
+                        icon: composer.text.trim().isEmpty
+                            ? Icons.mic_none_rounded
+                            : Icons.arrow_upward_rounded,
                       ),
                     ],
                   ),

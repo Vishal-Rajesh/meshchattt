@@ -1,42 +1,10 @@
-import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
-import 'package:share_plus/share_plus.dart';
-import 'demo_store.dart';
+import 'chat_models.dart';
 import 'presentation.dart';
 
-/// Device picker is shared by both flows; only the caller decides how to send.
-Future<UiFile?> pickUiFile(BuildContext context, {required bool demo}) async {
-  final source = demo
-      ? await showModalBottomSheet<String>(
-          context: context,
-          showDragHandle: true,
-          builder: (context) => SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  ListTile(
-                    leading: const Icon(Icons.description_outlined),
-                    title: const Text('Quick attachment'),
-                    subtitle: const Text('Notes.txt · Text document'),
-                    onTap: () => Navigator.pop(context, 'sample'),
-                  ),
-                  ListTile(
-                    leading: const Icon(Icons.folder_open_outlined),
-                    title: const Text('Choose from device'),
-                    subtitle: const Text('Any file up to 10 MiB'),
-                    onTap: () => Navigator.pop(context, 'device'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        )
-      : 'device';
-  if (source == null) return null;
-  if (source == 'sample') return UiFile.sample();
+/// Opens the device picker; cancellation keeps the current draft.
+Future<UiFile?> pickUiFile() async {
   final result = await FilePicker.platform.pickFiles(withData: false);
   if (result == null) return null;
   final file = result.files.single;
@@ -81,11 +49,15 @@ class ShareFileScreen extends StatefulWidget {
   final List<ChatContact> contacts;
   final ChatContact? initialContact;
   final Future<void> Function(ChatContact, UiFile) onSend;
+  final bool fromBroadcast;
+  final VoidCallback? onConnect;
   const ShareFileScreen({
     super.key,
     required this.contacts,
     required this.onSend,
     this.initialContact,
+    this.fromBroadcast = false,
+    this.onConnect,
   });
   @override
   State<ShareFileScreen> createState() => _ShareFileScreenState();
@@ -104,7 +76,7 @@ class _ShareFileScreenState extends State<ShareFileScreen> {
   Future<void> chooseFile() async {
     setState(() => busy = true);
     try {
-      final selected = await pickUiFile(context, demo: recipient!.demo);
+      final selected = await pickUiFile();
       if (mounted && selected != null) setState(() => file = selected);
     } catch (error) {
       if (mounted) showUiError(context, error);
@@ -140,6 +112,20 @@ class _ShareFileScreenState extends State<ShareFileScreen> {
                   key: const ValueKey('recipient-list'),
                   padding: const EdgeInsets.all(20),
                   children: [
+                    if (widget.fromBroadcast) ...[
+                      Container(
+                        padding: const EdgeInsets.all(16),
+                        margin: const EdgeInsets.only(bottom: 24),
+                        decoration: BoxDecoration(
+                          color: accentSurface,
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: const Text(
+                          'Files are shared directly, not broadcast. Choose one person to send your file to.',
+                          style: TextStyle(height: 1.5),
+                        ),
+                      ),
+                    ],
                     const Text(
                       'Who are you sharing with?',
                       style: TextStyle(
@@ -156,8 +142,15 @@ class _ShareFileScreenState extends State<ShareFileScreen> {
                     if (widget.contacts.isEmpty)
                       const UiEmptyState(
                         icon: Icons.person_search_outlined,
-                        title: 'No recipients yet',
-                        description: 'Open Connect to find people nearby.',
+                        title: 'No one connected yet',
+                        description:
+                            'Connect with someone nearby, then come back to share a file.',
+                      ),
+                    if (widget.contacts.isEmpty && widget.onConnect != null)
+                      FilledButton.icon(
+                        onPressed: widget.onConnect,
+                        icon: const Icon(Icons.radar),
+                        label: const Text('Find people nearby'),
                       ),
                     ...widget.contacts.map(
                       (contact) => Card(
@@ -246,140 +239,5 @@ class _ShareFileScreenState extends State<ShareFileScreen> {
         ),
       ),
     ),
-  );
-}
-
-class DemoTransferCard extends StatefulWidget {
-  final DemoTransfer transfer;
-  final DemoStore store;
-  final bool compact;
-  const DemoTransferCard({
-    super.key,
-    required this.transfer,
-    required this.store,
-    this.compact = false,
-  });
-  @override
-  State<DemoTransferCard> createState() => _DemoTransferCardState();
-}
-
-class _DemoTransferCardState extends State<DemoTransferCard> {
-  bool exporting = false;
-  Future<void> save() async {
-    setState(() => exporting = true);
-    try {
-      final transfer = widget.transfer;
-      final bytes = await transfer.file.read();
-      final root = await getTemporaryDirectory();
-      final dir = await Directory(
-        '${root.path}/meshchat-exports/demo-${transfer.id}',
-      ).create(recursive: true);
-      // A picker file name is display-only; never use a path supplied by it.
-      final safeName = transfer.file.name.split(RegExp(r'[/\\]')).last;
-      final file = await File('${dir.path}/$safeName').writeAsBytes(bytes);
-      await Share.shareXFiles([XFile(file.path)], subject: transfer.file.name);
-    } catch (error) {
-      if (mounted) showUiError(context, error);
-    } finally {
-      if (mounted) setState(() => exporting = false);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final t = widget.transfer;
-    final active =
-        t.state == DemoTransferState.sending ||
-        t.state == DemoTransferState.receiving;
-    final state = switch (t.state) {
-      DemoTransferState.sending => 'Sending',
-      DemoTransferState.receiving => 'Receiving',
-      DemoTransferState.completed => 'Completed',
-      DemoTransferState.failed => 'Failed',
-    };
-    final name = widget.store.contacts
-        .firstWhere((c) => c.id == t.contactId)
-        .name;
-    return Card(
-      margin: const EdgeInsets.only(bottom: 12),
-      child: Padding(
-        padding: EdgeInsets.all(widget.compact ? 12 : 18),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            FileSummary(file: t.file),
-            if (!widget.compact)
-              Text(
-                '${t.incoming ? 'From' : 'To'} $name',
-                style: const TextStyle(color: muted, fontSize: 12),
-              ),
-            const SizedBox(height: 12),
-            LinearProgressIndicator(
-              value: t.progress,
-              color: t.state == DemoTransferState.failed ? Colors.amber : mint,
-              borderRadius: BorderRadius.circular(4),
-            ),
-            const SizedBox(height: 10),
-            Text(
-              '$state${active ? ' · ${(t.progress * 100).round()}%' : ''}',
-              style: TextStyle(
-                color: t.state == DemoTransferState.failed
-                    ? Colors.amber
-                    : mint,
-                fontSize: 12,
-              ),
-            ),
-            if (t.state == DemoTransferState.failed) ...[
-              const SizedBox(height: 6),
-              const Text(
-                'Transfer interrupted. Please try again.',
-                style: TextStyle(color: muted, fontSize: 12),
-              ),
-              TextButton.icon(
-                onPressed: () => widget.store.retry(t),
-                icon: const Icon(Icons.refresh, size: 18),
-                label: const Text('Retry'),
-              ),
-            ],
-            if (active)
-              TextButton(
-                onPressed: () => widget.store.fail(t),
-                child: const Text('Cancel transfer'),
-              ),
-            if (t.incoming && t.state == DemoTransferState.completed)
-              TextButton.icon(
-                onPressed: exporting ? null : save,
-                icon: const Icon(Icons.save_alt, size: 18),
-                label: Text(exporting ? 'Opening…' : 'Save / share file'),
-              ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class DemoTransfersSection extends StatelessWidget {
-  final DemoStore store;
-  const DemoTransfersSection({super.key, required this.store});
-  @override
-  Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      const SizedBox(height: 20),
-      if (store.transfers.isEmpty)
-        const UiEmptyState(
-          icon: Icons.folder_open_outlined,
-          title: 'No files shared yet',
-          description: 'Choose a person and share your first file.',
-        ),
-      ...store.transfers.map(
-        (transfer) => DemoTransferCard(
-          key: ValueKey(transfer.id),
-          transfer: transfer,
-          store: store,
-        ),
-      ),
-    ],
   );
 }

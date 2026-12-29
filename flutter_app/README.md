@@ -25,33 +25,63 @@ cd android
 .\gradlew.bat assembleDebug --no-build-cache '-Pkotlin.incremental=false'
 ```
 
+## Download a GitHub-built APK
+
+Every push to `main`, or manual run of **Build MeshChat APK** in GitHub Actions,
+checks the app and builds an optimized APK using Flutter 3.41.9 and Java 17.
+Download `MeshChat.apk` from the latest
+[GitHub release](https://github.com/Vishal-Rajesh/meshchattt/releases/latest).
+Each release includes `APK_SHA256.txt`; the workflow also keeps a `MeshChat-APK`
+artifact for 30 days.
+
+These are development-signed evaluation builds, not app-store releases.
+Their signing key can differ from an installed local or earlier CI build;
+Android may require uninstalling that build first, which deletes its saved
+identity and history. There is currently no identity backup/restore feature.
+
 ## Frontend UI
 
-The dark/mint theme and five-tab structure are retained. User-facing tabs are
-Chat, Nearby, Connect, Files and Settings. Each fresh app launch starts at the
-name-entry screen so the complete welcome-to-chat flow can be presented.
-This is a UI-only launch gate: it does not clear saved identity or history.
-Names can still be changed through Settings.
+The light theme uses a white background, dark readable text, soft neutral surfaces
+and solid green accents. There are no gradients, ambient glows or glass effects.
+The five-tab structure is retained. User-facing tabs are
+Chat, Nearby, Connect, Files and Settings. First launch opens a name-entry
+screen with a user-icon avatar and live name preview. Once saved, later launches
+open the inbox directly without asking for a name again. Names can still be
+changed through Settings; saved identity and history are retained.
 
-- Direct Messages uses generic Person 1 through Person 5 fixtures alongside
-  real nearby contacts, without development/demo labels in the product UI.
+- Direct Messages starts empty and contains only real conversations, sorted by
+  the latest text, voice note or file exchange. Offline conversations remain
+  visible. Newly discovered people live in Nearby until a conversation begins.
+  Start a conversation opens Nearby, or Connect when no people are known yet.
 - Broadcast defaults to Everyone nearby. The existing channel identifiers stay
   unchanged; additional channels are available under the channel selector with
   understandable display names (Group updates and Urgent updates).
-- Files supports recipient selection, file previews, progress, failure/retry
-  states and received-file save/share actions. Quick attachment provides Notes.txt;
-  the device file picker remains available. Existing transfer limits still apply.
+- Files starts empty and supports real recipient selection, device file previews,
+  transfer status and received-file save/share actions. The broadcast paperclip
+  opens this flow with an explanation that files go to one direct recipient,
+  not the public channel. With no connected recipients it offers Find people
+  nearby. Existing consent and transfer limits still apply.
 - Connection details, file hashes and advanced settings are expandable, keeping
   the main screens focused on everyday tasks.
+- In a direct conversation, tap the microphone beside the empty composer, then
+  Start recording. Stop to review and listen, then Send voice message or Discard.
+  Notes are capped at 60 seconds and use AAC/M4A. Android asks for microphone
+  access only when recording starts. Leaving the app cancels an active recording.
+- Real voice notes use the existing connected, approved direct-file transport.
+  Recipients accept or decline inline; playback is available only after byte/hash
+  verification. Sent and received audio is stored encrypted and remains playable
+  after restart. Playback uses disposable private cache cleared on stop or launch.
 
-Temporary contacts, messages and simulated transfers remain isolated in
-`lib/ui/demo_store.dart`. Their presence/status and delivery icons are interface
-fixtures, not evidence of actual network delivery. State resets on process
-restart. Real contact actions continue to use the existing service callbacks.
-No networking, protocol, Bluetooth, routing or transfer backend was changed.
+No sample contacts, seeded messages, sample files or simulated transfers are
+created in the app. Shared UI data types live in `lib/ui/chat_models.dart`;
+messaging and file actions use the real service callbacks.
+Voice notes add optional validated metadata to the existing file manifest; no new
+network transport, Bluetooth flow or routing behavior is introduced.
 
 Frontend checks are in `test/frontend_review_test.dart` and
-`test/widget_test.dart`. Native file-picker/share-sheet behavior still needs
+`test/widget_test.dart`. Voice-flow, permission-error and encrypted local-network
+transfer/restart checks are in `test/voice_messages_test.dart`. Actual microphone,
+speaker, file-picker and share-sheet behavior still needs
 handset verification. Documentation below uses legacy Nodes/Radio labels;
 these correspond to the Nearby/Connect tabs in the current interface.
 

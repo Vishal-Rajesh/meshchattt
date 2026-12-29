@@ -1,0 +1,50 @@
+MeshChat conversation checkpoint
+Saved: 10 December 2026 (Asia/Calcutta)
+Purpose: Resume the user identity discussion tomorrow.
+
+USER'S QUESTION
+Profile setup accepts a name, but multiple people may have the same name.
+Could that mix up communication? The user proposed a permanent user ID or
+unique fingerprint that stays the same when the display name changes.
+
+FINDINGS FROM THE CURRENT CODE
+- flutter_app/lib/core/protocol.dart: Identity.id is the SHA-256 digest of
+  the decoded Ed25519 public signing key. Names are separate mutable fields.
+- Identity.create generates signing and exchange key pairs. Identity.save
+  and Identity.restore preserve the keys and therefore the same ID.
+- flutter_app/lib/core/repository.dart stores state in an encrypted vault;
+  its vault key is managed through flutter_secure_storage.
+- flutter_app/lib/core/mesh_service.dart stores contacts by ID and addresses
+  messages by ID. Updating the name preserves the identity keys.
+- flutter_app/lib/ui/direct_messages.dart groups real contacts and direct
+  conversations by ID, not display name.
+- flutter_app/lib/main.dart already exposes the local ID in Nearby and
+  provides combined signing/exchange-key fingerprint comparison. Changing
+  a contact's exchange key removes its trust.
+
+PROPOSED NEXT WORK (DISCUSSED, NOT YET APPROVED OR IMPLEMENTED)
+1. Profile: show display name and stable MeshChat ID, with copy and QR sharing.
+2. Nearby and chats: show a short ID alongside the name to distinguish
+   people with identical names. Example format: Vishal / A7C2-91F0-B84D.
+3. Keep using the full ID for routing, contact storage and verification.
+   A shortened display code must never become the routing identity.
+4. Retain fingerprint verification to distinguish a verified contact from
+   someone using the same display name.
+5. Consider encrypted identity backup/restore to preserve the identity
+   after app-data deletion, reinstallation or a phone change.
+
+IMPORTANT LIMITS EXPLAINED TO THE USER
+- Fingerprint here means a cryptographic fingerprint, not physical biometrics.
+- Same display name does not merge real identities or direct conversations.
+- The ID survives name changes and restarts while the saved keys survive.
+- Losing those keys loses the identity; backup/restore is needed for recovery.
+- This identifies a saved MeshChat identity, not a guaranteed unique human.
+
+STATUS AT PAUSE
+This was a planning discussion. No application code was changed and no new
+identity UI, QR sharing or recovery feature was implemented. No tests were run.
+The user asked to save this chat and intends to resume tomorrow.
+
+SUGGESTED RESUME PROMPT
+Read D:\meshchat\CHAT_CHECKPOINT.txt and continue our discussion about
+permanent MeshChat user IDs and distinguishing people with the same name.
